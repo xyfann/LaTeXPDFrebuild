@@ -174,15 +174,42 @@ optional: the Python package works by itself.
 ### So DSH reaches for it automatically
 
 This repository also contains a global-skill definition in
-[`skill/SKILL.md`](skill/SKILL.md). It is installed for the current user at
-`~/.dsh/skills/latexpdf2tex/SKILL.md`; DSH's skill catalog lists it as
-`latexpdf2tex`, with a `whenToUse` trigger for LaTeX-generated PDF → LaTeX /
-Markdown / roundtrip requests. An agent seeing such a request loads the skill
-and calls `python -m latexpdf2tex inspect` / `convert` / `verify` directly —
-no DSH-specific progress or server is needed.
+[`skill/SKILL.md`](skill/SKILL.md). It is installed for the current user as a
+**directory junction** at `~/.dsh/skills/latexpdf2tex` → this repository's
+`skill/` directory; DSH's skill catalog lists it as `latexpdf2tex`, with a
+`whenToUse` trigger for LaTeX-generated PDF → LaTeX / Markdown / roundtrip
+requests. An agent seeing such a request loads the skill and calls
+`python -m latexpdf2tex inspect` / `convert` / `verify` directly — no
+DSH-specific progress or server is needed.
 
-To install it for another DSH profile/user, copy `skill/SKILL.md` to
-`<DSH home>/skills/latexpdf2tex/SKILL.md`.
+Because it is a junction, editing `skill/SKILL.md` in the repository updates
+the installed skill with no copy step.
+
+To install it for another DSH profile/user, either create a junction from
+`<DSH home>/skills/latexpdf2tex` to this repository's `skill/` directory or copy
+`skill/SKILL.md` there.
+
+### Updating after a new version
+
+Run the helper from the checkout:
+
+```powershell
+.\update.ps1
+```
+
+It performs, in order:
+
+1. `git pull --ff-only` (skip with `-NoPull`);
+2. `python -m pip install -e . --no-deps --quiet` (skip with `-NoInstall`;
+   re-run the editable install when dependencies or package metadata change);
+3. checks `python -m latexpdf2tex --version`, and ensures
+   `~/.dsh/skills/latexpdf2tex` is a junction to this repository's `skill/`
+   directory (migrating an old plain copy to `~/.dsh/skill-backups/` first).
+
+The DSH Host plugin is linked from the plugin directory on local install, so
+after `git pull` ask DSH to recompose its profile (for example call
+`plugin_manager` `set_plugin` for the `latexpdf2tex` row with `enabled:true`)
+or restart DSH. A plain DSH restart also reloads the current files.
 
 ## License and credits
 
