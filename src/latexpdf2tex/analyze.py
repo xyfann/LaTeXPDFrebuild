@@ -577,8 +577,11 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # math operator name such as "Aut", "GL" or "Hom" typeset with
     # \mathrm{...}.  Group adjacent CMR glyphs so pdfmath can serialize the
     # whole word; parsing single letters would turn them into math italics.
+    # Sort by baseline first: sorting only by x interleaves glyphs from other
+    # lines and can split a CM-roman word such as GL/Aut into several groups.
     cmr_gs = sorted([g for g in orphan_gs
-                     if (g.font.base_name or "").startswith("CMR")], key=lambda g: g.x)
+                     if (g.font.base_name or "").startswith("CMR")],
+                    key=lambda g: (-g.y, g.x))
     cmr_groups: list[list[Any]] = []
     for g in cmr_gs:
         if (cmr_groups and abs(g.y - cmr_groups[-1][-1].y) < 0.8
