@@ -43,7 +43,7 @@ MATH_OPERATOR_CHARS = set(
 # CM-font symbols that are unmistakably math operators/relations.  Unlike
 # punctuation they do not also occur as ordinary prose in an italic theorem
 # body, so recovering a leftover one as math is safe.
-MATH_CM_OPERATORS = set("=+−-±∓×÷·∗<>≤≥≠≈≡∈∉⊂⊃⊆⊇∪∩→←↦⇒⇐⇔∅∞∑∏∫√")
+MATH_CM_OPERATORS = set("=+−-±∓×÷·∗<>≤≥≠≈≡∈∉⊂⊃⊆⊇∪∩→←↦⇒⇐⇔∅∞∑∏∫√0123456789")
 
 
 def glyph_text(g) -> str:
@@ -335,6 +335,55 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
     return infos
 
 
+def _trim_lm_text_edges(gs: list[Any]) -> list[Any]:
+    """Remove a Latin-Modern *text-font* delimiter/ punctuation from region edges.
+
+    In xdvipdfmx lectures the body text is LMRoman (often LMRoman-Italic inside
+    a theorem) while real math punctuation is Computer Modern (CMR).  The
+    baseline detector sometimes grows an inline region over a text-font closing
+    parenthesis, producing ``... \\mathit{)}`` — impossible to match the
+    original LMRoman glyph.  Trim such text-font edge glyphs back to prose.
+    """
+    if not gs:
+        return gs
+    gs = sorted(gs, key=lambda g: g.x)
+
+    def is_lm_text_edge(g) -> bool:
+        base = (g.font.base_name or "")
+        return (base.startswith("LMRoman")
+                and (g.unicode or "") in "(),.;:!?[]")
+
+    while gs and is_lm_text_edge(gs[0]):
+        gs = gs[1:]
+    while gs and is_lm_text_edge(gs[-1]):
+        gs = gs[:-1]
+    return gs
+
+
+def _split_on_lm_text_punctuation(gs: list[Any]) -> list[list[Any]]:
+    """Split an inline region at LMRoman text-font punctuation.
+
+    Such a glyph is prose punctuation inside/around a formula (e.g. the
+    parenthesis in ``... in H ( ... in H )``) — real math delimiters in these
+    xdvipdfmx documents are CMR.  The punctuation glyph becomes ordinary text
+    again; the remaining math pieces are parsed separately.
+    """
+    out: list[list[Any]] = []
+    cur: list[Any] = []
+    for g in sorted(gs, key=lambda g: g.x):
+        base = (g.font.base_name or "")
+        is_punct = (base.startswith("LMRoman")
+                    and (g.unicode or "") in "(),.;:!?[]")
+        if is_punct:
+            if cur:
+                out.append(cur); cur = []
+        else:
+            cur.append(g)
+    if cur:
+        out.append(cur)
+    return out
+
+
 def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAnalysis:
     """Detect maths regions and build the text rows of one page."""
     normalise_lm_unicodes(page)
@@ -406,22 +455,30 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         if ids & display_glyph_set:
             continue  # display takes precedence; never duplicate glyphs
         gs = [glyph_by_id[i] for i in eq.glyph_ids if i in glyph_by_id]
-        rs = [r for r in page.rules
-              if r.bbox.cx >= eq.bbox.x0 - 0.1 and r.bbox.cx <= eq.bbox.x1 + 0.1
-              and r.bbox.cy >= eq.bbox.y0 - 0.1 and r.bbox.cy <= eq.bbox.y1 + 0.1]
-        late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
-            page, gs, rs, Style.TEXT)
-        rep = max(gs, key=lambda g: (round(g.size, 2), g.width)) if gs else None
+        segments = _split_on_lm_text_punctuation(gs)
         is_expanded = bool(info["added"])
-        regions.append(Region(
-            id=len(regions), page=page.page, style="inline",
-            bbox=tuple(eq.bbox.as_list()), glyph_ids=list(eq.glyph_ids), latex=late,
-            confidence=conf, structural_confidence=structural,
-            spacing_confidence=spacing, unresolved=unresolved, unknown_nodes=unknown,
-            source="inline-expanded" if is_expanded else "inline",
-            reps_y=float(rep.y) if rep is not None else 0.5 * (eq.bbox.y0 + eq.bbox.y1),
-            reps_x=float(eq.bbox.x0),
-        ))
+        for seg in segments:
+            seg_ids = {g.id for g in seg}
+            bbox = BBox(min(g.x for g in seg), min(g.y for g in seg),
+                        max(g.x + g.width for g in seg),
+                        max(g.y + g.height for g in seg))
+            rs = [r for r in page.rules
+                  if r.bbox.cx >= bbox.x0 - 0.1 and r.bbox.cx <= bbox.x1 + 0.1
+                  and r.bbox.cy >= bbox.y0 - 0.1 and r.bbox.cy <= bbox.y1 + 0.1]
+            late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+                page, seg, rs, Style.TEXT)
+            rep = max(seg, key=lambda g: (round(g.size, 2), g.width)) if seg else None
+            regions.append(Region(
+                id=len(regions), page=page.page, style="inline",
+                bbox=tuple(bbox.as_list()), glyph_ids=list(seg_ids), latex=late,
+                confidence=conf, structural_confidence=structural,
+                spacing_confidence=spacing, unresolved=unresolved,
+                unknown_nodes=unknown,
+                source=("inline-expanded" if is_expanded else "inline")
+                if len(segments) == 1 else "inline-split",
+                reps_y=float(rep.y) if rep is not None else 0.5 * (bbox.y0 + bbox.y1),
+                reps_x=float(bbox.x0),
+            ))
 
     # --- recover orphan math glyphs ------------------------------------------
     # The baseline detectors are deliberately conservative: a lone `R`, the
@@ -457,7 +514,8 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         # Latin-Modern document text is LMRoman, so a CM operator left outside
         # a region would come back in the wrong font; recover it as math too.
         if is_math_family(g.font.family) or (
-                has_lm_text and g.unicode in MATH_CM_OPERATORS and _near_region(g)):
+                has_lm_text and g.unicode in MATH_CM_OPERATORS
+                and not (g.font.base_name or "").startswith("LMRoman")):
             orphan_gs.append(g)
 
     for g in orphan_gs:
@@ -512,7 +570,17 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             target = min(inside, key=lambda row: abs(row.baseline - r.reps_y))
             target.items.append(r)
         else:
-            rows.append(Row(baseline=float(r.reps_y), items=[r]))
+            # A one-glyph orphan's metric bbox can sit slightly above the
+            # baseline (e.g. "=" has height/depth that excludes y).  If a row
+            # already exists at the representative baseline, attach there
+            # instead of creating a duplicate row (which would reorder the
+            # glyph sequence).
+            near = [row for row in rows if abs(row.baseline - r.reps_y) <= 0.8]
+            if near:
+                target = min(near, key=lambda row: abs(row.baseline - r.reps_y))
+                target.items.append(r)
+            else:
+                rows.append(Row(baseline=float(r.reps_y), items=[r]))
 
     for row in rows:
         row.items.sort(key=lambda it: (float(it.x) if hasattr(it, "x") else float(it.reps_x)))
