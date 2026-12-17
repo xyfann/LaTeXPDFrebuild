@@ -15,6 +15,8 @@ from typing import Any, Optional
 
 from pdfmath.extraction.pdfminer_backend import extract_pages
 
+from .analyze import glyph_text
+
 
 def _normalise_unicode(u: Optional[str]) -> str:
     if not u:
@@ -32,7 +34,7 @@ class Token:
 
     @classmethod
     def from_glyph(cls, g) -> "Token":
-        return cls(text=_normalise_unicode(g.unicode), font=g.font.base_name,
+        return cls(text=_normalise_unicode(glyph_text(g)), font=g.font.base_name,
                    size=round(float(g.size), 2), x=float(g.x), y=float(g.y))
 
     def key(self) -> tuple[str, str, float]:

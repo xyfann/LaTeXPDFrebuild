@@ -79,6 +79,8 @@ def _is_section_row(row) -> bool:
             continue
         if (getattr(it.font, "family", "") or "").lower() == "cmcsc":
             return True
+        if "LMRomanCaps" in (getattr(it.font, "base_name", "") or ""):
+            return True
     return False
 
 

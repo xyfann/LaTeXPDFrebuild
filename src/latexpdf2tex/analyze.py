@@ -8,7 +8,7 @@ dropping or guessing them.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 import unicodedata
 
@@ -37,6 +37,40 @@ TEXT_FONT_FAMILIES = {
 }
 
 MATH_RELATION_CHARS = set("=≤≥<>→←↦≡≈∼⊂⊃⊆⊇")
+
+
+def glyph_text(g) -> str:
+    """The glyph's text, preferring the PDF ToUnicode map for LM Type0 fonts.
+
+    pdfmath normalises xdvipdfmx's LMRoman* Type0 fonts onto legacy
+    Computer-Modern text font identities (OT1/CMTI, ...).  That is right for
+    metrics, but the legacy encoding tables then supply the *wrong* Unicode
+    letter (e.g. "LECTURE" becomes "G1Chl…").  The PDF's ToUnicode value is
+    authoritative for these fonts.  For the pdfTeX CM fonts we keep pdfmath's
+    resolved symbol (their ToUnicode can use math variants such as U+2206).
+    """
+    base = (getattr(g.font, "base_name", "") or "")
+    if base.startswith("LMRoman") and getattr(g, "unicode_from_pdf", None):
+        return g.unicode_from_pdf
+    return g.unicode or ""
+
+
+def normalise_lm_unicodes(page: PageExtract) -> None:
+    """Make ``g.unicode`` follow ToUnicode for LMRoman Type0 glyphs in place."""
+    for g in page.glyphs:
+        base = (getattr(g.font, "base_name", "") or "")
+        if not base.startswith("LMRoman") or not g.unicode_from_pdf:
+            continue
+        if g.unicode == g.unicode_from_pdf:
+            continue
+        r = g.resolved
+        try:
+            g._resolved = replace(r, symbol=replace(r.symbol, unicode=g.unicode_from_pdf))
+        except Exception:
+            # Read-only helper fallback: consumers that use glyph_text still
+            # get the correct character even if pdfmath's cache cannot be
+            # mutated.  (Failures here must never stop the report.)
+            pass
 
 
 def is_math_family(family: str) -> bool:
@@ -288,6 +322,7 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
 
 def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAnalysis:
     """Detect maths regions and build the text rows of one page."""
+    normalise_lm_unicodes(page)
     warnings: list[str] = []
     all_glyphs = list(page.glyphs)
     glyph_by_id = {g.id: g for g in all_glyphs}

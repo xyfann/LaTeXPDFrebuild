@@ -92,6 +92,9 @@ def latex_escape(text: str) -> str:
 
 
 def _style_of_glyph(g) -> str:
+    base = getattr(g.font, "base_name", "") or ""
+    if "LMRomanCaps" in base:
+        return "sc"
     fam = (g.font.family or "").lower()
     return {
         "cmr": "rm", "cmti": "it", "cmbx": "bf", "cmcsc": "sc", "cmtt": "tt",
