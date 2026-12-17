@@ -1,0 +1,6 @@
+- insert:
+    - id: latexpdf2tex
+      name: '@local/latexpdf2tex'
+      config:
+        python: python
+

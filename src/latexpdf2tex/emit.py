@@ -1,0 +1,405 @@
+"""Emit LaTeX source from the page analysis.
+
+The emitted LaTeX is deliberately ordinary LaTeX: text, font style groups,
+``$...$`` mathematics, and a measured page layout (geometry, baseline skips).
+No pre-existing PDF is embedded and no pixel data is used.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable, Optional
+
+from .analyze import PageAnalysis, Region
+
+COMMAND_BY_STYLE = {
+    "rm": "",
+    "it": "textit",
+    "bf": "textbf",
+    "sc": "textsc",
+    "tt": "texttt",
+    "sf": "textsf",
+}
+
+DECL_BY_STYLE = {
+    "rm": "",
+    "it": r"\itshape",
+    "bf": r"\bfseries",
+    "sc": r"\scshape",
+    "tt": r"\ttfamily",
+    "sf": r"\sffamily",
+}
+
+TEXT_ESCAPES = {
+    "\\": r"\textbackslash{}",
+    "{": r"\{",
+    "}": r"\}",
+    "$": r"\$",
+    "&": r"\&",
+    "#": r"\#",
+    "%": r"\%",
+    "_": r"\_",
+    "^": r"\^{}",
+    "~": r"\~{}",
+    "’": "'",
+    "‘": "`",
+    "“": "``",
+    "”": "''",
+    "–": "--",
+    "—": "---",
+    "…": r"\ldots{}",
+    "\u00a0": "~",
+    "ﬁ": "fi",
+    "ﬂ": "fl",
+    "ﬀ": "ff",
+    "ﬃ": "ffi",
+    "ﬄ": "ffl",
+}
+
+# Text-mode unicode that is really a math symbol.  Such a glyph outside a
+# detected math region is unusual; representing it in \ensuremath keeps the
+# LaTeX compilable, while the analysis report still records the detection gap.
+TEXT_MATH_UNICODE = {
+    "∈": r"\in", "∉": r"\notin", "≤": r"\le", "≥": r"\ge", "≠": r"\ne",
+    "⊂": r"\subset", "⊃": r"\supset", "⊆": r"\subseteq", "⊇": r"\supseteq",
+    "→": r"\to", "↦": r"\mapsto", "×": r"\times", "∪": r"\cup", "∩": r"\cap",
+    "∅": r"\emptyset", "∞": r"\infty", "±": r"\pm", "∑": r"\sum", "∏": r"\prod",
+    "Γ": r"\Gamma", "Δ": r"\Delta", "Θ": r"\Theta", "Λ": r"\Lambda",
+    "Ξ": r"\Xi", "Π": r"\Pi", "Σ": r"\Sigma", "Υ": r"\Upsilon",
+    "Φ": r"\Phi", "Ψ": r"\Psi", "Ω": r"\Omega",
+}
+
+
+class LatexTextError(ValueError):
+    pass
+
+
+def _escape_one(ch: str) -> str:
+    if ch in TEXT_ESCAPES:
+        return TEXT_ESCAPES[ch]
+    if ch in TEXT_MATH_UNICODE:
+        return r"\ensuremath{" + TEXT_MATH_UNICODE[ch] + "}"
+    if ord(ch) < 128:
+        return ch
+    # Give TeX a deterministic chance for remaining letters (UTF-8 input is
+    # the default for current LaTeX).  Callers record these as unresolved.
+    return ch
+
+
+def latex_escape(text: str) -> str:
+    return "".join(_escape_one(ch) for ch in text)
+
+
+def _style_of_glyph(g) -> str:
+    fam = (g.font.family or "").lower()
+    return {
+        "cmr": "rm", "cmti": "it", "cmbx": "bf", "cmcsc": "sc", "cmtt": "tt",
+        "cmss": "sf", "lmr": "rm", "lmri": "it", "lmbx": "bf", "lmtt": "tt",
+        "lmss": "sf",
+    }.get(fam, "rm")
+
+
+def _item_edges(item: Any) -> tuple[float, float]:
+    if isinstance(item, Region):
+        return item.x0, item.x1
+    return float(item.x), float(item.x + item.width)
+
+
+#: Regions whose explicit pdfmath ``\mskip`` glue is kept.  The converter
+#: decides this per region from the measured roundtrip (see document.py).
+KEEP_MSKIP_REGIONS: set[tuple[int, int]] = set()
+
+
+def normalise_math_latex(latex: str) -> str:
+    """Drop pdfmath's explicit ``\\mskip`` glues.
+
+    pdfmath often records the already-stretched inter-atom space of the
+    original justified line as an explicit ``\\mskip``.  TeX adds the normal
+    math glue for the same atoms again, so keeping both doubles the space.
+    Our formula boxes let TeX restore the measured total width by stretching
+    the real math glue instead.  (Verified empirically on the test lecture;
+    any damage would show up in the roundtrip report.)
+    """
+    return re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*", "", latex)
+
+
+def row_to_latex(row, body_size: float, *, with_spaces: bool = True) -> str:
+    """One visual line -> ordinary LaTeX with math and font style groups."""
+    items = list(row.items)
+    if not items:
+        return ""
+    sizes = [float(i.size) for i in items if not isinstance(i, Region) and i.size]
+    size_ref = sorted(sizes)[len(sizes) // 2] if sizes else body_size
+    space_threshold = max(1.2, 0.14 * size_ref)
+
+    out: list[str] = []
+    current: Optional[tuple[str, float]] = None
+    pending_space = False
+
+    def open_group(style: str, size: float) -> None:
+        nonlocal current
+        decls = []
+        if abs(size - body_size) > 0.03:
+            decls.append(r"\fontsize{%.3f}{%.3f}\selectfont" % (size, size * 1.2))
+        decl = DECL_BY_STYLE.get(style, "")
+        if decl:
+            decls.append(decl)
+        out.append("{" + " ".join(decls) + (" " if decls else ""))
+        current = (style, size)
+
+    def close_group() -> None:
+        nonlocal current
+        if current is not None:
+            out.append("}")
+            current = None
+
+    prev_end: Optional[float] = None
+    prev_item: Any = None
+    for it in items:
+        x0, x1 = _item_edges(it)
+        if (not with_spaces and prev_end is not None
+                and (isinstance(it, Region) or isinstance(prev_item, Region))):
+            inner_gap = x0 - prev_end
+            if inner_gap > 0.005:
+                # A formula box ends exactly at its measured bbox; keep the
+                # measured little gap to an adjacent punctuation glyph.
+                out.append(r"\kern%.3fpt" % inner_gap)
+        large_gap = False
+        if with_spaces and prev_end is not None and x0 - prev_end > space_threshold:
+            gap = x0 - prev_end
+            if gap > max(9.0, 0.75 * size_ref):
+                large_gap = True
+            else:
+                pending_space = True
+        if large_gap:
+            # A structural gap (header/page number, tab stop, ...).  Do not let
+            # TeX decide its size: keep the measured distance explicitly.
+            close_group()
+            pending_space = False
+            out.append(r"\hspace*{%.3fpt}" % float(x0 - prev_end))
+
+        if isinstance(it, Region):
+            if pending_space:
+                out.append(" ")
+                pending_space = False
+            latex = it.latex.strip()
+            if not latex:
+                # A visible, compilable placeholder; report carries details.
+                latex = r"\text{[UNRESOLVED math region %d]}" % it.id
+            if (it.page, it.id) not in KEEP_MSKIP_REGIONS:
+                latex = normalise_math_latex(latex)
+            if with_spaces:
+                out.append("$" + latex + "$")
+            else:
+                # In exact-layout chunks, let TeX stretch/shrink the formula's
+                # own math glue to the formula's original measured width.
+                # The paragraph-level justification is deliberately disabled,
+                # so this is the only place where a formula's inter-atom
+                # spacing can absorb the original line's stretch.
+                prefix = r"\displaystyle " if it.style == "display" else ""
+                out.append(r"\hbox to %.3fpt{$%s%s$}" %
+                           (float(it.x1 - it.x0), prefix, latex))
+        else:
+            style = _style_of_glyph(it)
+            size = float(it.size)
+            if current != (style, size):
+                if pending_space:
+                    # Use the preceding text font for the space (it is inside
+                    # the still-open group), exactly as in a font switch.
+                    out.append(" ")
+                    pending_space = False
+                close_group()
+                open_group(style, size)
+            elif pending_space:
+                out.append(" ")
+                pending_space = False
+            out.append(latex_escape(it.unicode or ""))
+        prev_end = x1
+        prev_item = it
+    close_group()
+    # Collapse accidental double spaces but do not strip a meaningful leading
+    # space; the emitter positions lines with \hspace*.
+    return "".join(out).replace("  ", " ")
+
+
+def split_chunks(items, size_ref: float):
+    """Split a row into word/formula chunks at spacing-sized gaps."""
+    threshold = max(1.2, 0.14 * size_ref)
+    chunks: list[list[Any]] = []
+    prev_end: Optional[float] = None
+    for it in items:
+        x0, x1 = _item_edges(it)
+        if prev_end is None or x0 - prev_end > threshold or not chunks:
+            chunks.append([it])
+        else:
+            chunks[-1].append(it)
+        prev_end = x1
+    return chunks
+
+
+@dataclass
+class LayoutMetrics:
+    left: float
+    text_width: float
+    page_width: float
+    page_height: float
+    body_size: float
+    baseline_skip: float = 14.0
+    top_first_baseline: float = 12.0
+
+
+@dataclass
+class LayoutFit:
+    """Per-page/per-row vertical adjustments found by the layout calibrator."""
+
+    top_shift: list[float]
+    gap_extra: list[list[float]]
+
+    def clone(self) -> "LayoutFit":
+        return LayoutFit(list(self.top_shift),
+                         [list(x) for x in self.gap_extra])
+
+
+def initial_fit(analyses: list[PageAnalysis], metrics: LayoutMetrics) -> LayoutFit:
+    top: list[float] = []
+    gaps: list[list[float]] = []
+    for a in analyses:
+        rows = [r for r in a.rows if r.items]
+        if not rows:
+            top.append(0.0); gaps.append([]); continue
+        first_top = a.height - rows[0].baseline
+        top.append(first_top - metrics.top_first_baseline - metrics.baseline_skip)
+        g = [0.0] * len(rows)
+        for i in range(1, len(rows)):
+            g[i] = (rows[i - 1].baseline - rows[i].baseline) - metrics.baseline_skip
+        gaps.append(g)
+    return LayoutFit(top, gaps)
+
+
+def infer_metrics(analyses: list[PageAnalysis]) -> LayoutMetrics:
+    sizes: list[float] = []
+    for a in analyses:
+        for row in a.rows:
+            for it in row.items:
+                if not isinstance(it, Region) and it.size:
+                    sizes.append(round(float(it.size), 2))
+    # mode of glyph sizes = body size
+    body = max(set(sizes), key=sizes.count) if sizes else 12.0
+
+    lefts: list[float] = []
+    rights: list[float] = []
+    for a in analyses:
+        for g in a.glyphs:
+            lefts.append(float(g.x))
+            rights.append(float(g.x + g.width))
+    left = min(lefts) if lefts else 72.27
+    right = max(rights) if rights else left + 460.0
+    return LayoutMetrics(left=round(left, 3), text_width=round(right - left, 3),
+                         page_width=round(analyses[0].width, 3) if analyses else 614.295,
+                         page_height=round(analyses[0].height, 3) if analyses else 794.97,
+                         body_size=body)
+
+
+def render_document_latex(analyses: list[PageAnalysis], metrics: LayoutMetrics,
+                          *, source_name: str = "",
+                          fit: Optional[LayoutFit] = None,
+                          probe: bool = False) -> str:
+    """Emit a complete, compilable, layout-faithful LaTeX document."""
+    m = metrics
+    if fit is None:
+        fit = initial_fit(analyses, m)
+    lines: list[str] = []
+    lines.append("% Generated deterministically by latexpdf2tex.")
+    lines.append("% Input is a LaTeX-generated PDF: " + source_name.replace("\n", " "))
+    lines.append("% This is a layout-faithful reconstruction, not the original source.")
+    lines.append(r"\documentclass[12pt]{article}")
+    lines.append(r"\usepackage{amsmath,amssymb}")
+    if any(r.style == "diagram" for a in analyses for r in a.regions):
+        lines.append(r"\usepackage[all,cmtip]{xy}")
+    lines.append(
+        r"\usepackage[paperwidth=%.3fpt,paperheight=%.3fpt,left=%.3fpt,textwidth=%.3fpt,"
+        r"top=0pt,textheight=%.3fpt,nohead,nofoot]{geometry}" %
+        (m.page_width, m.page_height, m.left, m.text_width, m.page_height))
+    lines.append(r"\pagestyle{empty}")
+    lines.append(r"\parindent=0pt")
+    lines.append(r"\parskip=0pt")
+    if probe:
+        lines.append(r"\newwrite\latexpdfrowpos")
+        lines.append(r"\immediate\openout\latexpdfrowpos=\jobname.rowpos")
+    lines.append(r"\begin{document}")
+    lines.append(r"\fontsize{%.3f}{%.3f}\selectfont" % (m.body_size, m.baseline_skip))
+    lines.append("")
+
+    probe_index = 0
+    for pi, a in enumerate(analyses):
+        lines.append("% " + "=" * 20 + f" page {a.page} " + "=" * 20)
+        rows = [r for r in a.rows if r.items]
+        if not rows:
+            lines.append(r"\newpage" if pi else "")
+            continue
+        if pi:
+            lines.append(r"\newpage")
+        # Place the first baseline at its measured distance from the page top.
+        shift = fit.top_shift[pi]
+        if abs(shift) > 0.005:
+            lines.append(r"\vspace*{%.3fpt}" % shift)
+        else:
+            lines.append(r"\noindent")
+
+        right_edge = m.left + m.text_width
+        for i, row in enumerate(rows):
+            diagram = next((it for it in row.items
+                            if isinstance(it, Region) and it.style == "diagram"), None)
+            if diagram is not None and len(row.items) == 1:
+                # A centred display diagram: let the same TeX centring that
+                # the original used place the Xy-pic box.
+                piece = (r"\noindent \hbox to\linewidth{\hss$" +
+                         diagram.latex.strip() + r"$\hss}")
+                if i > 0:
+                    extra = fit.gap_extra[pi][i]
+                    if abs(extra) > 0.005:
+                        lines.append(r"\vspace{%.3fpt}" % extra)
+                marker = ""
+                if probe:
+                    marker = (r"\pdfsavepos\write\latexpdfrowpos{ROW %d \thepage\space\the\pdflastypos}"
+                              % probe_index)
+                    probe_index += 1
+                lines.append(piece + marker + r"\par")
+                continue
+            # Exact horizontal layout: each word/formula chunk is its own
+            # fixed-width box, abutting the next chunk at the originally
+            # measured x coordinate.  This removes dependence on TeX's
+            # justification stretch, which can differ slightly when a
+            # reconstructed formula has a different natural width.
+            sizes = [float(x.size) for x in row.items
+                     if not isinstance(x, Region) and x.size]
+            size_ref = sorted(sizes)[len(sizes) // 2] if sizes else m.body_size
+            chunks = split_chunks(row.items, size_ref)
+            ind = round(row.x0 - m.left, 3)
+            hs = (r"\hspace*{%.3fpt}" % ind) if abs(ind) > 0.005 else ""
+            boxes: list[str] = []
+            for ci, ch in enumerate(chunks):
+                chunk_x0 = _item_edges(ch[0])[0]
+                next_x0 = _item_edges(chunks[ci + 1][0])[0] if ci + 1 < len(chunks) else right_edge
+                width = next_x0 - chunk_x0
+                if width < 0.01:
+                    width = 0.01
+                content = row_to_latex(type(row)(row.baseline, ch), m.body_size,
+                                       with_spaces=False)
+                boxes.append(r"\makebox[%.3fpt][l]{%s}" % (width, content))
+            piece = r"\noindent " + hs + "".join(boxes)
+            if i > 0:
+                extra = fit.gap_extra[pi][i]
+                if abs(extra) > 0.005:
+                    lines.append(r"\vspace{%.3fpt}" % extra)
+            marker = ""
+            if probe:
+                marker = (r"\pdfsavepos\write\latexpdfrowpos{ROW %d \thepage\space\the\pdflastypos}"
+                          % probe_index)
+                probe_index += 1
+            lines.append(piece + marker + r"\par")
+        lines.append("")
+
+    lines.append(r"\end{document}")
+    return "\n".join(lines) + "\n"

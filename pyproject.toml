@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "latexpdf2tex"
+version = "0.1.0"
+description = "Deterministic reverse conversion of LaTeX-generated PDFs to LaTeX and Markdown. Not for arbitrary PDFs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["latex", "pdf", "decompiler", "roundtrip", "tex"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Text Processing :: Markup :: LaTeX",
+]
+dependencies = [
+    "pymupdf>=1.24",
+    "pdfminer.six>=20231228",
+    "pdfmath==0.1.0",
+]
+
+[project.scripts]
+latexpdf2tex = "latexpdf2tex.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+

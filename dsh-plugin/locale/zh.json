@@ -1,0 +1,8 @@
+{
+  "meta": {
+    "title": "LaTeX-PDF 逆向还原（latexpdf2tex）",
+    "description": "将 LaTeX 生成的原生数字 PDF 还原为 LaTeX、Markdown 并给出逐字形 roundtrip 报告。只支持 LaTeX 生成的 PDF，不适用于任意 PDF 或扫描件。",
+    "detail": "docs/DETAIL.md"
+  }
+}
+

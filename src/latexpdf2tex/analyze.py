@@ -1,0 +1,429 @@
+"""Turn pdfmath's glyph/rule extraction into page maths and text rows.
+
+The analysis layer is deliberately deterministic: every decision is made from a
+measured glyph position, font, size or rule.  When a construct cannot be
+recognised we keep the glyphs and mark the region as unresolved instead of
+dropping or guessing them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Optional
+import unicodedata
+
+from pdfmath.detection.equations import EquationRegion, find_displayed_equations
+from pdfmath.detection.inline import find_inline_math
+from pdfmath.extraction.model import PageExtract, Rule
+from pdfmath.fonts.mathparams import Style
+from pdfmath.latex.serializer import to_latex
+from pdfmath.parse.driver import parse_region
+
+# Families that are mathematics by construction (Computer Modern / Latin Modern
+# math fonts, AMS, Euler, Xy-pic).  A leftover glyph from one of these families
+# is a detection failure and must be dealt with, not silently emitted as prose.
+MATH_FAMILIES = {
+    "cmmi", "cmsy", "cmex", "msam", "msbm", "eufm", "eufb", "eurm", "stmary",
+    "xysat", "xycmat", "xycmbt", "xyat", "xydash",
+}
+
+# Family name fragments seen in xdvipdfmx documents (Latin Modern subsets are
+# reported by pdfmath after normalisation; keep a few defensive aliases).
+MATH_FAMILY_HINTS = ("cmmi", "cmsy", "cmex", "msam", "msbm", "eufm", "stmary", "xy")
+
+TEXT_FONT_FAMILIES = {
+    "cmr": "rm", "cmti": "it", "cmbx": "bf", "cmcsc": "sc", "cmtt": "tt",
+    "cmss": "sf", "cmb": "bf", "cmbc": "bf", "cmssbx": "sf",
+}
+
+MATH_RELATION_CHARS = set("=≤≥<>→←↦≡≈∼⊂⊃⊆⊇")
+
+
+def is_math_family(family: str) -> bool:
+    f = (family or "").lower()
+    return f in MATH_FAMILIES or any(h in f for h in MATH_FAMILY_HINTS)
+
+
+@dataclass
+class Region:
+    """A recognised mathematics region on a page."""
+
+    id: int
+    page: int
+    style: str                      # "inline" or "display"
+    bbox: tuple[float, float, float, float]   # TeX pt, bottom-left origin (pdfmath)
+    glyph_ids: list[int]
+    latex: str
+    confidence: float = 0.0
+    structural_confidence: float = 0.0
+    spacing_confidence: float = 0.0
+    unresolved: list[str] = field(default_factory=list)
+    unknown_nodes: list[dict[str, Any]] = field(default_factory=list)
+    source: str = "inline"
+    flags: list[str] = field(default_factory=list)
+    reps_y: float = 0.0
+    reps_x: float = 0.0
+
+    @property
+    def x0(self) -> float:
+        return self.bbox[0]
+
+    @property
+    def x1(self) -> float:
+        return self.bbox[2]
+
+    def bbox_top_left(self, page_height: float, scale: float) -> list[float]:
+        x0, y0, x1, y1 = self.bbox
+        return [round(x0 * scale, 2), round((page_height - y1) * scale, 2),
+                round(x1 * scale, 2), round((page_height - y0) * scale, 2)]
+
+
+@dataclass
+class Row:
+    """A visual text line: glyphs outside maths plus math region placeholders."""
+
+    baseline: float
+    items: list[Any] = field(default_factory=list)
+
+    @property
+    def x0(self) -> float:
+        return min(float(i.x0) if hasattr(i, "x0") else float(i.x)
+                   for i in self.items) if self.items else 0.0
+
+    @property
+    def x1(self) -> float:
+        return max(float(i.x1) if hasattr(i, "x1") else float(i.x + i.width)
+                   for i in self.items) if self.items else 0.0
+
+
+@dataclass
+class PageAnalysis:
+    page: int
+    width: float
+    height: float
+    glyphs: list[Any]
+    rules: list[Rule]
+    regions: list[Region]
+    rows: list[Row]
+    warnings: list[str] = field(default_factory=list)
+    covered_glyph_ids: set[int] = field(default_factory=set)
+    unaccounted_glyph_ids: set[int] = field(default_factory=set)
+
+    def bbox_top_left(self, scale: float) -> list[float]:
+        return [0.0, 0.0, round(self.width * scale, 2), round(self.height * scale, 2)]
+
+
+def _as_latex(tree) -> str:
+    res = to_latex(tree)
+    if hasattr(res, "latex"):
+        return res.latex
+    if hasattr(res, "text"):
+        return res.text
+    return str(res)
+
+
+def _tree_quality(tree) -> tuple[float, float, float, list[dict[str, Any]]]:
+    """Return (confidence, structural, spacing, unknown_nodes)."""
+    conf = 0.0
+    structural = 0.0
+    spacing = 0.0
+    try:
+        structural = float(tree.structural_confidence())
+    except Exception:
+        pass
+    try:
+        spacing = float(tree.spacing_confidence())
+    except Exception:
+        pass
+    try:
+        conf = float(tree.structural_confidence()) * float(tree.spacing_confidence())
+    except Exception:
+        conf = structural
+    unknown: list[dict[str, Any]] = []
+    try:
+        from pdfmath.tree.nodes import Unknown
+        for node in tree.walk():
+            if isinstance(node, Unknown):
+                unknown.append({"id": getattr(node, "node_id", None),
+                                "reason": getattr(node, "reason", "unknown node")})
+    except Exception:
+        pass
+    return conf, structural, spacing, unknown
+
+
+def _parse_and_build(page: PageExtract, glyphs: list[Any], rules: list[Rule],
+                     style: Style) -> tuple[str, float, float, float, list[str], list[dict[str, Any]]]:
+    """Parse an explicit glyph/rule subset (not a bbox query)."""
+    if not glyphs:
+        return "", 0.0, 0.0, 0.0, ["empty region"], []
+    sub = PageExtract(page=page.page, width=page.width, height=page.height,
+                      glyphs=list(glyphs), rules=list(rules), warnings=list(page.warnings))
+    try:
+        _src, tree, _ctx = parse_region(sub, None, style)
+        late = _as_latex(tree).strip()
+        conf, structural, spacing, unknown = _tree_quality(tree)
+        in_tree = set()
+        try:
+            for n in tree.walk():
+                in_tree.update(n.prov.glyph_ids)
+        except Exception:
+            in_tree = {g.id for g in glyphs}
+        unresolved = [f"glyph {g.id} ({g.unicode!r}, {g.font.base_name}) not represented in tree"
+                      for g in glyphs if g.id not in in_tree]
+        if not late:
+            unresolved.append("parser produced empty LaTeX")
+        return late, conf, structural, spacing, unresolved, unknown
+    except Exception as exc:  # parser bug or unsupported construct
+        return "", 0.0, 0.0, 0.0, [f"parser exception: {type(exc).__name__}: {exc}"], []
+
+
+def _region_from_equation(
+    page: PageExtract,
+    eq: EquationRegion,
+    style: Style,
+    idx: int,
+    source: str,
+) -> Region:
+    glyphs = [g for g in page.glyphs if g.id in set(eq.glyph_ids)]
+    rules = [r for r in page.rules if r.bbox.cx >= eq.bbox.x0 - 0.1
+             and r.bbox.cx <= eq.bbox.x1 + 0.1
+             and r.bbox.cy >= eq.bbox.y0 - 0.1 and r.bbox.cy <= eq.bbox.y1 + 0.1]
+    late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+        page, glyphs, rules, style)
+    rep = max(glyphs, key=lambda g: (round(g.size, 2), g.width)) if glyphs else None
+    if glyphs and style == Style.DISPLAY:
+        maxsize = max(g.size for g in glyphs)
+        rel = [g for g in glyphs
+               if g.size >= 0.9 * maxsize
+               and (g.unicode or "") in MATH_RELATION_CHARS]
+        if rel:
+            # The main baseline of a displayed formula is the baseline of a
+            # full-size relation symbol (not the largest glyph: a superscript
+            # or radical can be taller).
+            from collections import Counter
+            counts = Counter(round(float(g.y), 2) for g in rel)
+            reps_y = max(counts, key=counts.get)
+        else:
+            reps_y = float(rep.y) if rep is not None else 0.5 * (eq.bbox.y0 + eq.bbox.y1)
+    else:
+        reps_y = float(rep.y) if rep is not None else 0.5 * (eq.bbox.y0 + eq.bbox.y1)
+    reps_x = float(eq.bbox.x0)
+    return Region(
+        id=idx, page=page.page, style="inline" if style == Style.TEXT else "display",
+        bbox=tuple(eq.bbox.as_list()), glyph_ids=list(eq.glyph_ids), latex=late,
+        confidence=conf, structural_confidence=structural,
+        spacing_confidence=spacing, unresolved=unresolved, unknown_nodes=unknown,
+        source=source, reps_y=reps_y, reps_x=reps_x,
+    )
+
+
+def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
+                           excluded: set[int]) -> list[dict[str, Any]]:
+    """Attach orphan glyphs to inline regions with a global, deterministic rule.
+
+    Two kinds of glyph are left behind by a baseline-run detector:
+
+    * script-size math glyphs (limits above/below a big operator);
+    * combining accents set in the text font over a math letter (``\\bar a``).
+
+    Each orphan is attached to at most one region, chosen by the smallest
+    geometric distance and bounded by the original region box.  No full-size
+    math glyph from a neighbouring line is ever absorbed.
+    """
+    glyphs = {g.id: g for g in page.glyphs}
+    infos: list[dict[str, Any]] = []
+    used: set[int] = set(excluded)
+    for eq in inline_eqs:
+        ids = set(eq.glyph_ids)
+        used |= ids
+        gs = [glyphs[i] for i in ids if i in glyphs]
+        infos.append({
+            "eq": eq, "ids": set(ids), "bbox": list(eq.bbox.as_list()),
+            "maxsize": max((g.size for g in gs), default=12.0),
+            "reps_y": (max(gs, key=lambda g: (round(g.size, 2), g.width)).y if gs else 0.0),
+            "added": [],
+        })
+
+    for g in page.glyphs:
+        if g.id in used or not g.unicode or not g.unicode.strip():
+            continue
+        gx0, gy0, gx1, gy1 = g.bbox.as_list()
+        is_combining = unicodedata.combining(g.unicode[0]) != 0
+        best = None
+        best_score = None
+        for idx, info in enumerate(infos):
+            bx0, by0, bx1, by1 = info["bbox"]
+            maxsize = info["maxsize"]
+            if is_combining:
+                if not (bx0 - 1.5 <= g.x <= bx1 + 1.5):
+                    continue
+                if abs(g.y - info["reps_y"]) > 1.5:
+                    continue
+                score = abs((gx0 + gx1) / 2 - max(bx0, min((gx0 + gx1) / 2, bx1)))
+            elif (is_math_family(g.font.family)
+                  and (g.size < 0.9 * maxsize
+                       or (g.unicode in ".,;:" and abs(g.y - info["reps_y"]) < 1.5))):
+                if gx1 < bx0 - 2.0 or gx0 > bx1 + 2.0:
+                    continue
+                vgap = max(0.0, by0 - gy1, gy0 - by1)
+                if vgap > 0.6 * maxsize:
+                    continue
+                # prefer vertically closest, then horizontally inside
+                hgap = max(0.0, bx0 - gx1, gx0 - bx1)
+                score = vgap + 0.25 * hgap
+            else:
+                continue
+            if best_score is None or score < best_score:
+                best_score, best = score, idx
+        if best is not None and best_score is not None and best_score <= 1.2 * infos[best]["maxsize"]:
+            infos[best]["ids"].add(g.id)
+            infos[best]["added"].append(g.id)
+            b = infos[best]["bbox"]
+            b[0] = min(b[0], gx0); b[1] = min(b[1], gy0)
+            b[2] = max(b[2], gx1); b[3] = max(b[3], gy1)
+            used.add(g.id)
+
+    return infos
+
+
+def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAnalysis:
+    """Detect maths regions and build the text rows of one page."""
+    warnings: list[str] = []
+    all_glyphs = list(page.glyphs)
+    glyph_by_id = {g.id: g for g in all_glyphs}
+
+    # --- displayed equations: only accept genuinely centred displays ---------
+    display_candidates = find_displayed_equations(page)
+    displays: list[EquationRegion] = []
+    for eq in display_candidates:
+        center = 0.5 * (eq.bbox.x0 + eq.bbox.x1)
+        if abs(center - page.width / 2.0) > 0.05 * page.width:
+            # a list / indented display-looking paragraph, not a display formula
+            continue
+        displays.append(eq)
+
+    inline_candidates = find_inline_math(page, body_size=body_size, exclude=[])
+    display_glyph_set: set[int] = set()
+    for eq in displays:
+        display_glyph_set.update(eq.glyph_ids)
+
+    inline_eqs: list[EquationRegion] = []
+    for eq in inline_candidates:
+        ids = set(eq.glyph_ids)
+        if ids and ids <= display_glyph_set:
+            continue  # already covered by a display region
+        if ids & display_glyph_set:
+            # partial overlap: give precedence to the display, trim the rest
+            if len(ids - display_glyph_set) <= 1:
+                continue
+        inline_eqs.append(eq)
+
+    regions: list[Region] = []
+    for eq in displays:
+        from .diagram import build_diagram_latex
+        diagram_latex = build_diagram_latex(page, eq)
+        if diagram_latex:
+            glyphs = [g for g in page.glyphs if g.id in set(eq.glyph_ids)]
+            maxsize = max((g.size for g in glyphs), default=12.0)
+            largest = [g for g in glyphs if g.size >= 0.85 * maxsize]
+            # Xy-pic sets the matrix box's baseline at its top row.  Measure
+            # the same way so the layout calibrator aligns the whole diagram.
+            reps_y = max(g.y for g in largest) if largest else 0.5 * (eq.bbox.y0 + eq.bbox.y1)
+            regions.append(Region(
+                id=len(regions), page=page.page, style="diagram",
+                bbox=tuple(eq.bbox.as_list()), glyph_ids=list(eq.glyph_ids),
+                latex=diagram_latex, confidence=1.0,
+                structural_confidence=1.0, spacing_confidence=1.0,
+                source="xymatrix-reconstruction", flags=["xymatrix"],
+                reps_y=float(reps_y),
+                reps_x=float(eq.bbox.x0),
+            ))
+            continue
+        regions.append(_region_from_equation(page, eq, Style.DISPLAY, len(regions), "display"))
+
+    # Expand inline regions with orphan script/accent glyphs.
+    infos = _expand_inline_regions(page, inline_eqs, display_glyph_set)
+    from pdfmath.geometry.bbox import BBox
+    for info in infos:
+        eq = info["eq"]
+        x0, y0, x1, y1 = info["bbox"]
+        eq = EquationRegion(bbox=BBox(x0, y0, x1, y1),
+                            glyph_ids=sorted(info["ids"]),
+                            rule_ids=list(eq.rule_ids),
+                            confidence=eq.confidence, evidence=dict(eq.evidence),
+                            style=eq.style)
+        ids = set(eq.glyph_ids)
+        if ids & display_glyph_set:
+            continue  # display takes precedence; never duplicate glyphs
+        gs = [glyph_by_id[i] for i in eq.glyph_ids if i in glyph_by_id]
+        rs = [r for r in page.rules
+              if r.bbox.cx >= eq.bbox.x0 - 0.1 and r.bbox.cx <= eq.bbox.x1 + 0.1
+              and r.bbox.cy >= eq.bbox.y0 - 0.1 and r.bbox.cy <= eq.bbox.y1 + 0.1]
+        late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+            page, gs, rs, Style.TEXT)
+        rep = max(gs, key=lambda g: (round(g.size, 2), g.width)) if gs else None
+        is_expanded = bool(info["added"])
+        regions.append(Region(
+            id=len(regions), page=page.page, style="inline",
+            bbox=tuple(eq.bbox.as_list()), glyph_ids=list(eq.glyph_ids), latex=late,
+            confidence=conf, structural_confidence=structural,
+            spacing_confidence=spacing, unresolved=unresolved, unknown_nodes=unknown,
+            source="inline-expanded" if is_expanded else "inline",
+            reps_y=float(rep.y) if rep is not None else 0.5 * (eq.bbox.y0 + eq.bbox.y1),
+            reps_x=float(eq.bbox.x0),
+        ))
+
+    # sort regions in reading order (top to bottom, left to right)
+    regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
+    for i, r in enumerate(regions):
+        r.id = i
+
+    # --- build text rows from the glyphs not consumed by mathematics --------
+    covered: set[int] = set()
+    for r in regions:
+        covered.update(r.glyph_ids)
+
+    # flag leftover math-font glyphs: they are a coverage defect, not prose
+    leftover_math = [g for g in all_glyphs if g.id not in covered and is_math_family(g.font.family)]
+    for g in leftover_math:
+        warnings.append(
+            f"uncovered math-font glyph {g.id} U+{ord(g.unicode[0]) if g.unicode else 0:04X} "
+            f"font={g.font.base_name} at x={g.x:.1f} y={g.y:.1f}")
+
+    text_glyphs = [g for g in all_glyphs
+                   if g.id not in covered and g.unicode and g.unicode.strip()]
+    # cluster by baseline
+    text_glyphs.sort(key=lambda g: (-g.y, g.x))
+    rows: list[Row] = []
+    for g in text_glyphs:
+        if rows and abs(g.y - rows[-1].baseline) <= 0.6:
+            rows[-1].items.append(g)
+        else:
+            rows.append(Row(baseline=float(g.y), items=[g]))
+
+    # Attach region placeholders to a row whose baseline lies inside the
+    # region's vertical span.  A big operator's own baseline can be shifted
+    # away from the line baseline, so its y must not be used to invent a row.
+    for r in regions:
+        inside = [row for row in rows
+                  if r.bbox[1] - 0.01 <= row.baseline <= r.bbox[3] + 0.01]
+        if inside:
+            target = min(inside, key=lambda row: abs(row.baseline - r.reps_y))
+            target.items.append(r)
+        else:
+            rows.append(Row(baseline=float(r.reps_y), items=[r]))
+
+    for row in rows:
+        row.items.sort(key=lambda it: (float(it.x) if hasattr(it, "x") else float(it.reps_x)))
+    rows.sort(key=lambda row: -row.baseline)
+
+    unaccounted = set(g.id for g in all_glyphs) - covered - {g.id for g in text_glyphs}
+    if unaccounted:
+        warnings.append(f"{len(unaccounted)} glyphs unaccounted (whitespace/empty unicode)")
+
+    return PageAnalysis(
+        page=page.page, width=page.width, height=page.height,
+        glyphs=all_glyphs, rules=list(page.rules), regions=regions, rows=rows,
+        warnings=warnings, covered_glyph_ids=covered,
+        unaccounted_glyph_ids=unaccounted,
+    )
