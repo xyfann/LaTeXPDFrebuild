@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "latexpdf2tex"
-version = "0.1.2"
+version = "0.1.3"
 description = "Deterministic reverse conversion of LaTeX-generated PDFs to LaTeX and Markdown. Not for arbitrary PDFs."
 readme = "README.md"
 requires-python = ">=3.10"

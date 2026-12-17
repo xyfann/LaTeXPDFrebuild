@@ -50,6 +50,11 @@ TEXT_ESCAPES = {
     "—": "---",
     "…": r"\ldots{}",
     "\u00a0": "~",
+    "\u0302": r"\ensuremath{\hat{}}",
+    "\u0303": r"\ensuremath{\tilde{}}",
+    "\u0304": r"\ensuremath{\bar{}}",
+    "\u0338": r"\ensuremath{\not}",
+    "\u221a": r"\ensuremath{\surd}",
     "ﬁ": "fi",
     "ﬂ": "fl",
     "ﬀ": "ff",
@@ -124,7 +129,22 @@ def normalise_math_latex(latex: str) -> str:
     the real math glue instead.  (Verified empirically on the test lecture;
     any damage would show up in the roundtrip report.)
     """
-    return re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*", "", latex)
+    return sanitize_math_unicode(
+        re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*", "", latex))
+
+
+def sanitize_math_unicode(latex: str) -> str:
+    # pdfmath sometimes leaves an un-recognised combining accent or a radical
+    # sign as a literal Unicode glyph (e.g. \mathrm{√}, \mathrm{̃}).  pdflatex
+    # cannot typeset those as text.  Use the equivalent empty math accent /
+    # surd so the document still compiles; the roundtrip report will expose
+    # any geometric difference that remains.
+    s = latex
+    for ch, repl in (("\u0302", r"\hat{}"), ("\u0303", r"\tilde{}"),
+                     ("\u0304", r"\bar{}"), ("\u0338", r"\not"),
+                     ("\u221a", r"\surd")):
+        s = s.replace(ch, repl)
+    return s
 
 
 def row_to_latex(row, body_size: float, *, with_spaces: bool = True) -> str:
@@ -192,6 +212,8 @@ def row_to_latex(row, body_size: float, *, with_spaces: bool = True) -> str:
                 latex = r"\text{[UNRESOLVED math region %d]}" % it.id
             if (it.page, it.id) not in KEEP_MSKIP_REGIONS:
                 latex = normalise_math_latex(latex)
+            else:
+                latex = sanitize_math_unicode(latex)
             if with_spaces:
                 out.append("$" + latex + "$")
             else:
