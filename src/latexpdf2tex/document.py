@@ -17,6 +17,7 @@ from .calibrate import CalibrationError, calibrate_layout
 from .emit import LayoutMetrics, initial_fit, infer_metrics, render_document_latex
 from .markdown import render_markdown
 from .verify import compare_pdfs, compile_tex
+from .ir import IR_SCHEMA, build_ir, ir_summary
 
 
 class LatexPdf2TexError(RuntimeError):
@@ -236,8 +237,13 @@ def convert_pdf(pdf: str | Path, outdir: str | Path, *,
     md_path.write_text(md_text, encoding="utf-8")
 
     report = conversion_report(analyses, metrics, md, src)
+    ir = build_ir(analyses)
+    ir_path = out / (stem + ".ir.json")
+    ir_path.write_text(json.dumps(ir, ensure_ascii=False), encoding="utf-8")
+    report["ir"] = ir_summary(ir)
+    report["ir"]["path"] = str(ir_path)
     report["outputs"] = {"tex": str(tex_path), "md": str(md_path),
-                         "report": str(report_path)}
+                         "report": str(report_path), "ir": str(ir_path)}
     report["timing_seconds"] = {"analysis": round(time.time() - t0, 2)}
 
     if do_compile:

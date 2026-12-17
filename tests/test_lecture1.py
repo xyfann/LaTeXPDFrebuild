@@ -29,7 +29,7 @@ class LectureOneAcceptance(unittest.TestCase):
             v = report["verification"]["summary"]
             self.assertEqual(v["verdicts"], {"exact": 4, "shifted": 0, "different": 0})
             out = Path(td)
-            for ext in (".tex", ".md", ".report.json", ".verify.pdf"):
+            for ext in (".tex", ".md", ".report.json", ".verify.pdf", ".ir.json"):
                 self.assertTrue((out / ("Lecture1" + ext)).exists())
             md = (out / "Lecture1.md").read_text(encoding="utf-8")
             tex = (out / "Lecture1.tex").read_text(encoding="utf-8")
@@ -39,8 +39,11 @@ class LectureOneAcceptance(unittest.TestCase):
             self.assertIn("cmtip", tex)
             saved = json.loads((out / "Lecture1.report.json").read_text(encoding="utf-8"))
             self.assertTrue(saved["verification"]["passed"])
+            ir = json.loads((out / "Lecture1.ir.json").read_text(encoding="utf-8"))
+            self.assertTrue(ir["summary"]["complete_ownership"])
+            self.assertEqual(ir["summary"]["glyphs_total"], 7244)
+            self.assertEqual(ir["summary"]["glyphs_unowned"], 0)
 
 
 if __name__ == "__main__":
     unittest.main()
-
