@@ -37,6 +37,13 @@ TEXT_FONT_FAMILIES = {
 }
 
 MATH_RELATION_CHARS = set("=≤≥<>→←↦≡≈∼⊂⊃⊆⊇")
+MATH_OPERATOR_CHARS = set(
+    "=+−-±∓×÷·∗<>≤≥≠≈≡∈∉⊂⊃⊆⊇∪∩→←↦⇒⇐⇔∅∞∑∏∫√()[]{},.;:!?/|'"
+)
+# CM-font symbols that are unmistakably math operators/relations.  Unlike
+# punctuation they do not also occur as ordinary prose in an italic theorem
+# body, so recovering a leftover one as math is safe.
+MATH_CM_OPERATORS = set("=+−-±∓×÷·∗<>≤≥≠≈≡∈∉⊂⊃⊆⊇∪∩→←↦⇒⇐⇔∅∞∑∏∫√")
 
 
 def glyph_text(g) -> str:
@@ -291,13 +298,21 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
             if is_combining:
                 if not (bx0 - 1.5 <= g.x <= bx1 + 1.5):
                     continue
-                if abs(g.y - info["reps_y"]) > 1.5:
+                # Use the region's actual vertical span: for a script-only
+                # region reps_y can be a lowered/raised baseline, while the
+                # accent still overlaps the region box.
+                if gy1 < by0 - 1.5 or gy0 > by1 + 1.5:
                     continue
                 score = abs((gx0 + gx1) / 2 - max(bx0, min((gx0 + gx1) / 2, bx1)))
             elif (is_math_family(g.font.family)
                   and (g.size < 0.9 * maxsize
-                       or (g.unicode in ".,;:" and abs(g.y - info["reps_y"]) < 1.5))):
-                if gx1 < bx0 - 2.0 or gx0 > bx1 + 2.0:
+                       or (g.unicode in ".,;:"
+                           and not (gy1 < by0 - 1.5 or gy0 > by1 + 1.5)))):
+                # Punctuation is often split off the formula by the baseline
+                # detector (e.g. ",...," or a sentence-final period).  Allow
+                # it a slightly wider horizontal reach than a script glyph.
+                hpad = 0.6 * maxsize if g.unicode in ".,;:" else 2.0
+                if gx1 < bx0 - hpad or gx0 > bx1 + hpad:
                     continue
                 vgap = max(0.0, by0 - gy1, gy0 - by1)
                 if vgap > 0.6 * maxsize:
@@ -406,6 +421,57 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             source="inline-expanded" if is_expanded else "inline",
             reps_y=float(rep.y) if rep is not None else 0.5 * (eq.bbox.y0 + eq.bbox.y1),
             reps_x=float(eq.bbox.x0),
+        ))
+
+    # --- recover orphan math glyphs ------------------------------------------
+    # The baseline detectors are deliberately conservative: a lone `R`, the
+    # QED `□`, a `\sigma` after a larger region, a sentence-final `,` ... can
+    # be left outside every region.  Falling through as prose would then put a
+    # Unicode math glyph into the .tex and break pdflatex.  Each orphan that is
+    # a math-font glyph is therefore parsed as its own tiny math region.  A
+    # CM-font operator/punctuation glyph is only recovered when it sits beside
+    # an existing math region (so ordinary prose parentheses are untouched).
+    covered_now: set[int] = set()
+    for r in regions:
+        covered_now.update(r.glyph_ids)
+
+    def _near_region(g) -> bool:
+        gx0, gy0, gx1, gy1 = g.bbox.as_list()
+        for r in regions:
+            bx0, by0, bx1, by1 = r.bbox
+            if gy1 < by0 - 2.0 or gy0 > by1 + 2.0:
+                continue
+            if not (gx1 < bx0 - 12.0 or gx0 > bx1 + 12.0):
+                return True
+        return False
+
+    orphan_gs = []
+    has_lm_text = any((g.font.base_name or "").startswith("LMRoman") for g in all_glyphs)
+    for g in all_glyphs:
+        if g.id in covered_now or not g.unicode or not g.unicode.strip():
+            continue
+        if unicodedata.combining(g.unicode[0]):
+            continue  # a combining mark alone is not a formula
+        # In a pdfTeX/CM document a stray CM-font "=" or "," set as text still
+        # renders with the same glyph as in the original.  In an xdvipdfmx /
+        # Latin-Modern document text is LMRoman, so a CM operator left outside
+        # a region would come back in the wrong font; recover it as math too.
+        if is_math_family(g.font.family) or (
+                has_lm_text and g.unicode in MATH_CM_OPERATORS and _near_region(g)):
+            orphan_gs.append(g)
+
+    for g in orphan_gs:
+        late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+            page, [g], [], Style.TEXT)
+        if not late:
+            continue  # leave it as prose + warning rather than guessing
+        regions.append(Region(
+            id=len(regions), page=page.page, style="inline",
+            bbox=tuple(g.bbox.as_list()), glyph_ids=[g.id], latex=late,
+            confidence=conf, structural_confidence=structural,
+            spacing_confidence=spacing, unresolved=unresolved,
+            unknown_nodes=unknown, source="orphan-glyph",
+            reps_y=float(g.y), reps_x=float(g.x),
         ))
 
     # sort regions in reading order (top to bottom, left to right)
