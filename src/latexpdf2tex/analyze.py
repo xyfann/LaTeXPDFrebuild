@@ -649,6 +649,18 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             ))
     regions = split_regions
 
+    # A lone script-sized inline fragment (e.g. CMMI8 "n") must be emitted in
+    # \scriptstyle; parsing it as TEXT would rebuild it as CMMI12.
+    body_for_size = body_size or _body_text_size(page.glyphs)
+    for r in regions:
+        if r.style != "display" and r.latex and not r.latex.startswith(
+                (r"\scriptstyle", r"\scriptscriptstyle")):
+            rgs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+            if rgs and max(g.size for g in rgs) < 0.85 * body_for_size:
+                r.latex = (r"\scriptscriptstyle " + r.latex
+                           if max(g.size for g in rgs) < 0.55 * body_for_size
+                           else r"\scriptstyle " + r.latex)
+
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
     for i, r in enumerate(regions):

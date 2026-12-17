@@ -229,8 +229,15 @@ def row_to_latex(row, body_size: float, *, with_spaces: bool = True) -> str:
                 # so this is the only place where a formula's inter-atom
                 # spacing can absorb the original line's stretch.
                 prefix = r"\displaystyle " if it.style == "display" else ""
-                out.append(r"\hbox to %.3fpt{$%s%s$}" %
-                           (float(it.x1 - it.x0), prefix, latex))
+                box = (r"\hbox to %.3fpt{$%s%s$}" %
+                       (float(it.x1 - it.x0), prefix, latex))
+                # A recovered inline script sits on a different (lower)
+                # baseline than the row baseline: lower it by the measured
+                # reps_y - row.baseline difference.
+                shift = float(getattr(it, "reps_y", row.baseline)) - float(row.baseline)
+                if it.style == "inline" and 0.2 < abs(shift) < 4.0:
+                    box = r"\raisebox{%.3fpt}{%s}" % (shift, box)
+                out.append(box)
         else:
             style = _style_of_glyph(it)
             size = float(it.size)
