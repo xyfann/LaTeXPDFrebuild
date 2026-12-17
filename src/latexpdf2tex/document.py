@@ -156,6 +156,7 @@ def conversion_report(analyses: list[PageAnalysis], metrics: LayoutMetrics,
     total_regions = 0
     total_glyphs = 0
     total_unresolved = 0
+    total_low_conf = 0
     for a in analyses:
         total_regions += len(a.regions)
         n = len(a.glyphs)
@@ -164,6 +165,8 @@ def conversion_report(analyses: list[PageAnalysis], metrics: LayoutMetrics,
             [w for w in a.warnings
              if "uncovered math-font" in w or "unsupported vector graphics" in w])
         total_unresolved += unres
+        low_conf = sum(1 for r in a.regions if r.confidence < 0.5)
+        total_low_conf += low_conf
         pages.append({
             "page": a.page,
             "width_tex_pt": round(a.width, 3), "height_tex_pt": round(a.height, 3),
@@ -174,6 +177,7 @@ def conversion_report(analyses: list[PageAnalysis], metrics: LayoutMetrics,
             "math": [_region_report(r, a) for r in a.regions],
             "warnings": a.warnings,
             "unresolved_count": unres,
+            "low_confidence_math_regions": low_conf,
         })
     return {
         "tool": "latexpdf2tex", "version": __version__,
@@ -184,6 +188,7 @@ def conversion_report(analyses: list[PageAnalysis], metrics: LayoutMetrics,
         "summary": {"pages": len(analyses), "glyphs": total_glyphs,
                     "math_regions": total_regions,
                     "unresolved_findings": total_unresolved,
+                    "low_confidence_math_regions": total_low_conf,
                     "glyphs_in_math": sum(len(a.covered_glyph_ids) for a in analyses)},
         "layout": {"left_tex_pt": metrics.left, "text_width_tex_pt": metrics.text_width,
                    "body_size_tex_pt": metrics.body_size},
