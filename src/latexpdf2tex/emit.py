@@ -129,8 +129,14 @@ def normalise_math_latex(latex: str) -> str:
     the real math glue instead.  (Verified empirically on the test lecture;
     any damage would show up in the roundtrip report.)
     """
-    return sanitize_math_unicode(
+    s = sanitize_math_unicode(
         re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*", "", latex))
+    # pdfmath wraps a parenthesised base in braces before its superscript,
+    # e.g. "{{(a^{-1})}}^{-1}".  TeX then measures the whole group (whose
+    # height includes the inner superscript) instead of the ")" noad, which
+    # raises the outer superscript by ~2 pt.  Drop that redundant grouping.
+    s = re.sub(r"\{\s*\(((?:[^{}]|\{[^{}]*\})*)\)\s*\}\s*\^", r"(\1)^", s)
+    return s
 
 
 def sanitize_math_unicode(latex: str) -> str:
