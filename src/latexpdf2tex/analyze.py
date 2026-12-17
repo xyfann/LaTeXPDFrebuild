@@ -713,6 +713,53 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                            if max(g.size for g in rgs) < 0.55 * body_for_size
                            else r"\scriptstyle " + r.latex)
 
+    # Inline detection can leave two pieces of one expression as overlapping
+    # or touching regions (the accent expansion extends their bbox).  Merge
+    # such overlapping inline regions and re-parse the union: e.g. on Lecture
+    # 2 page 4 \bar a and \bar b = \bar a are actually one formula.
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(regions)):
+            a = regions[i]
+            if a.style != "inline":
+                continue
+            for j in range(i + 1, len(regions)):
+                b = regions[j]
+                if b.style != "inline":
+                    continue
+                # Leave a one-glyph neighbour alone: pdfmath mis-associates an
+                # accent across a whole formula when a trailing single letter
+                # is absorbed (e.g. "\bar a\bar b=\bar a" + "b").
+                if len(a.glyph_ids) == 1 or len(b.glyph_ids) == 1:
+                    continue
+                ox = min(a.bbox[2], b.bbox[2]) - max(a.bbox[0], b.bbox[0])
+                oy = min(a.bbox[3], b.bbox[3]) - max(a.bbox[1], b.bbox[1])
+                if ox < -0.1 or oy <= 0.2:
+                    continue
+                ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
+                gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+                late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+                    page, gs, [], Style.TEXT)
+                if not late:
+                    continue
+                b.glyph_ids = ids
+                b.latex = late
+                b.confidence = conf
+                b.structural_confidence = structural
+                b.spacing_confidence = spacing
+                b.unresolved = unresolved
+                b.unknown_nodes = unknown
+                b.bbox = tuple(BBox.union([g.bbox for g in gs]).as_list())
+                b.source = "inline-overlap-merged"
+                b.reps_y = float(max(gs, key=lambda g: (round(g.size, 2), g.width)).y)
+                b.reps_x = float(b.bbox[0])
+                del regions[i]
+                merged = True
+                break
+            if merged:
+                break
+
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
     for i, r in enumerate(regions):
