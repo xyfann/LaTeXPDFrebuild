@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 import unicodedata
+import re
 
 from pdfmath.detection.equations import (
     EquationRegion, find_displayed_equations, _lines, _body_text_size,
@@ -209,6 +210,48 @@ def _parse_and_build(page: PageExtract, glyphs: list[Any], rules: list[Rule],
     try:
         _src, tree, _ctx = parse_region(sub, None, style)
         late = _as_latex(tree).strip()
+        # pdfmath attaches a bar to the last base in "\bar{ab}" and outputs
+        # "a \bar{b}".  The measured accent glyph is centred on the midpoint of
+        # both letters, whereas a genuine \bar{b} would be centred on b alone.
+        # Detect that geometric case and restore the grouped accent.
+        accents = sorted([g for g in glyphs if g.unicode and unicodedata.combining(g.unicode[0])],
+                         key=lambda g: g.x)
+        applied = 0
+        if accents and "\\bar" in late:
+            nonacc = sorted([g for g in glyphs
+                             if g.unicode and not unicodedata.combining(g.unicode[0])
+                             and abs(g.y - accents[0].y) < 2.0], key=lambda g: g.x)
+            matches = list(re.finditer(
+                r"(?:([A-Za-z0-9])\s*)?\\bar\s*\{\s*([A-Za-z0-9])\s*\}", late))
+            applied = 0
+            for ai, acc in enumerate(accents):
+                if ai >= len(matches):
+                    break
+                ac = acc.x + acc.width / 2.0
+                pair = None
+                for k in range(len(nonacc) - 1):
+                    c1 = nonacc[k]; c2 = nonacc[k + 1]
+                    mid = ((c1.x + c1.width / 2.0) + (c2.x + c2.width / 2.0)) / 2.0
+                    if (abs(ac - mid) < 0.7
+                            and abs(ac - (c1.x + c1.width / 2.0)) > 0.6
+                            and abs(ac - (c2.x + c2.width / 2.0)) > 0.6):
+                        pair = (c1, c2)
+                        break
+                if pair is None:
+                    continue
+                m = matches[ai]
+                if not m.group(1):
+                    continue
+                chars = glyph_text(pair[0]) + glyph_text(pair[1])
+                if not chars or any(ch in "{}" + chr(92) for ch in chars):
+                    continue
+                # Replace the preceding single letter + "\bar{b}" with the
+                # accent over both letters: "\bar{ab}".
+                late = late[:m.start()] + r"\bar{" + chars + "}" + late[m.end():]
+                applied += 1
+                break  # offsets changed; one repair per region pass is enough
+        if applied:
+            late = late.strip()
         conf, structural, spacing, unknown = _tree_quality(tree)
         in_tree = set()
         try:
@@ -728,11 +771,6 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 b = regions[j]
                 if b.style != "inline":
                     continue
-                # Leave a one-glyph neighbour alone: pdfmath mis-associates an
-                # accent across a whole formula when a trailing single letter
-                # is absorbed (e.g. "\bar a\bar b=\bar a" + "b").
-                if len(a.glyph_ids) == 1 or len(b.glyph_ids) == 1:
-                    continue
                 ox = min(a.bbox[2], b.bbox[2]) - max(a.bbox[0], b.bbox[0])
                 oy = min(a.bbox[3], b.bbox[3]) - max(a.bbox[1], b.bbox[1])
                 if ox < -0.1 or oy <= 0.2:
@@ -759,6 +797,48 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 break
             if merged:
                 break
+
+    # A fraction/overline rule can sit just outside the glyph bbox (its centre
+    # is 1-4 pt above the glyphs).  Inline detection then parses "a^{-1}" and
+    # "= m + n" without the rule and the rebuilt PDF loses the bar.  Attach
+    # such a rule to the horizontally overlapping inline region just below/
+    # above it and re-parse.
+    rule_for: dict[int, list[Any]] = {}
+    for ru in page.rules:
+        rcy = ru.bbox.cy
+        best = None
+        best_gap = None
+        for r in regions:
+            if r.style not in ("inline", "display"):
+                continue
+            overlap = min(r.bbox[2], ru.bbox.x1) - max(r.bbox[0], ru.bbox.x0)
+            if overlap <= 0:
+                continue
+            gap = max(r.bbox[1] - rcy, rcy - r.bbox[3], 0.0)
+            if gap > 4.0:
+                continue
+            inside = r.bbox[1] <= rcy <= r.bbox[3]
+            if inside:
+                continue
+            if best_gap is None or gap < best_gap:
+                best_gap, best = gap, r
+        if best is not None:
+            rule_for.setdefault(best.id, []).append(ru)
+    for r in regions:
+        rules = rule_for.get(r.id)
+        if not rules:
+            continue
+        gs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+        st = Style.DISPLAY if r.style == "display" else Style.TEXT
+        late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+            page, gs, rules, st)
+        if late:
+            r.latex = late
+            r.confidence = conf
+            r.structural_confidence = structural
+            r.spacing_confidence = spacing
+            r.unresolved = unresolved
+            r.unknown_nodes = unknown
 
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
