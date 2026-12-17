@@ -12,7 +12,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 import unicodedata
 
-from pdfmath.detection.equations import EquationRegion, find_displayed_equations
+from pdfmath.detection.equations import (
+    EquationRegion, find_displayed_equations, _lines, _body_text_size,
+)
 from pdfmath.detection.inline import find_inline_math
 from pdfmath.extraction.model import PageExtract, Rule
 from pdfmath.fonts.mathparams import Style
@@ -43,7 +45,12 @@ MATH_OPERATOR_CHARS = set(
 # CM-font symbols that are unmistakably math operators/relations.  Unlike
 # punctuation they do not also occur as ordinary prose in an italic theorem
 # body, so recovering a leftover one as math is safe.
-MATH_CM_OPERATORS = set("=+−-±∓×÷·∗<>≤≥≠≈≡∈∉⊂⊃⊆⊇∪∩→←↦⇒⇐⇔∅∞∑∏∫√0123456789")
+# For Latin-Modern-text documents, a *CM-font* parenthesis/comma is also
+# mathematical (prose punctuation is LMRoman).  The `not LMRoman` guard in
+# analyze_page keeps prose safe.
+MATH_CM_OPERATORS = set(
+    "=+−-±∓×÷·∗<>≤≥≠≈≡∈∉⊂⊃⊆⊇∪∩→←↦⇒⇐⇔∅∞∑∏∫√0123456789()[]{},.;:!?"
+)
 
 
 def glyph_text(g) -> str:
@@ -400,6 +407,50 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             # a list / indented display-looking paragraph, not a display formula
             continue
         displays.append(eq)
+
+    # A display can swallow a small floating script line from the next *prose*
+    # line.  Example: Lecture 2 p2, the isolated "−1" of "b^{-1}" sits 4 pt
+    # above its prose baseline but >10 pt below the display, and pdfmath's
+    # display detector treats that small math-font line as part of the display.
+    # It then mis-parses the display ("bb =_{-} ...").  If a script-size glyph
+    # sits just above a prose line whose horizontal span covers it, it belongs
+    # to that prose line, not to the display.
+    if displays:
+        from pdfmath.geometry.bbox import BBox
+        text_body = body_size or _body_text_size(page.glyphs)
+        all_lines = _lines(page, tol=max(0.05, 0.02 * text_body))
+        prose_lines = [ln for ln in all_lines
+                       if ln.math_ratio < 0.45 and len(ln.glyphs) > 5]
+        pruned: list[EquationRegion] = []
+        for eq in displays:
+            keep = []
+            for gid in eq.glyph_ids:
+                g = glyph_by_id.get(gid)
+                if g is None:
+                    continue
+                foreign = False
+                if g.size < 0.9 * text_body:
+                    for ln in prose_lines:
+                        dy = g.y - ln.baseline
+                        if (0.0 < dy <= 0.55 * text_body
+                                and ln.bbox.x0 - 2.0 <= g.x <= ln.bbox.x1 + 2.0):
+                            foreign = True
+                            break
+                if not foreign:
+                    keep.append(gid)
+            keep_set = set(keep)
+            if len(keep) != len(eq.glyph_ids) and keep:
+                gs = [glyph_by_id[i] for i in keep]
+                ev = dict(eq.evidence)
+                ev["n_glyphs"] = len(keep)
+                ev["pruned_prose_scripts"] = len(eq.glyph_ids) - len(keep)
+                eq = EquationRegion(bbox=BBox.union([g.bbox for g in gs]),
+                                    glyph_ids=keep, rule_ids=list(eq.rule_ids),
+                                    confidence=eq.confidence, evidence=ev,
+                                    style=eq.style)
+            if len(eq.glyph_ids) >= 2:
+                pruned.append(eq)
+        displays = pruned
 
     inline_candidates = find_inline_math(page, body_size=body_size, exclude=[])
     display_glyph_set: set[int] = set()
