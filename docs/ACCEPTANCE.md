@@ -8,7 +8,7 @@ pdfTeX-1.40.27, 12 pt Computer Modern).
 ## Command
 
 ```powershell
-$env:PYTHONPATH = "S:\DSH-Workbox\latexpdf2tex\src"
+$env:PYTHONPATH = "src"
 python -X utf8 -m latexpdf2tex inspect "testdata\Lecture 1-Preliminaries.pdf"
 python -X utf8 -m latexpdf2tex convert "testdata\Lecture 1-Preliminaries.pdf" `
   --out "out\acceptance" --name "Lecture1"
@@ -43,7 +43,7 @@ Verification history from the automatic spacing selector:
 ```
 attempts_passed: [False, False, True]
 final_keep_mskip_regions: [[2, 52], [2, 57]]
-layout calibration: max error history [45.8795, 0.0052] pt, converged
+layout calibration: max error history ~[45.88, 0.0052] pt, converged
 ```
 
 - all 244 math regions emitted; `unresolved_findings = 0`;
@@ -73,4 +73,3 @@ roundtrip_max_offset_pt: 0.3523
   not a proof of coverage for arbitrary LaTeX packages.
 - Complex diagrams/TikZ or raster figures are not silently guessed; they are
   reported as unresolved.
-
