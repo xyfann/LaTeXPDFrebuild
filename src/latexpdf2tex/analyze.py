@@ -649,6 +649,54 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             ))
     regions = split_regions
 
+    # An earlier detector can leave the upright prefix of an operator name
+    # (e.g. the CMR "GL" of \mathrm{GL}_n(k)) outside the inline region, while
+    # the following subscript n becomes a region of its own.  Orphan recovery
+    # then adds "GL" as a separate \mathrm{GL} region.  Merge such a CMR word
+    # back with the immediately adjacent inline region so pdfmath can parse
+    # \mathrm{GL}_{n}(k) as one expression instead of a loose CMMI8 n.
+    changed = True
+    while changed:
+        changed = False
+        for i, o in enumerate(regions):
+            if (o.source != "orphan-glyph" or o.style != "inline"
+                    or not o.latex.lstrip().startswith(r"\mathrm{")):
+                continue
+            best_j = None
+            best_gap = None
+            for j, r in enumerate(regions):
+                if i == j or r.style != "inline" or r.source == "orphan-glyph":
+                    continue
+                if min(o.bbox[3], r.bbox[3]) - max(o.bbox[1], r.bbox[1]) <= 0:
+                    continue
+                gap = r.bbox[0] - o.bbox[2] if r.bbox[0] >= o.bbox[0] else o.bbox[0] - r.bbox[2]
+                if -1.0 <= gap <= 2.0 and (best_gap is None or gap < best_gap):
+                    best_gap, best_j = gap, j
+            if best_j is None:
+                continue
+            r = regions[best_j]
+            ids = sorted(set(o.glyph_ids) | set(r.glyph_ids))
+            gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+            late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+                page, gs, [], Style.TEXT)
+            if not late:
+                continue
+            r.glyph_ids = ids
+            r.latex = late
+            r.confidence = conf
+            r.structural_confidence = structural
+            r.spacing_confidence = spacing
+            r.unresolved = unresolved
+            r.unknown_nodes = unknown
+            r.source = "orphan-cmr-merged"
+            r.bbox = tuple(BBox.union([g.bbox for g in gs]).as_list())
+            reps = [g for g in gs if (g.font.base_name or "").startswith("CMR")]
+            r.reps_y = float(max(reps, key=lambda g: (round(g.size, 2), g.width)).y) if reps else float(r.reps_y)
+            r.reps_x = float(r.bbox[0])
+            del regions[i]
+            changed = True
+            break
+
     # A lone script-sized inline fragment (e.g. CMMI8 "n") must be emitted in
     # \scriptstyle; parsing it as TEXT would rebuild it as CMMI12.
     body_for_size = body_size or _body_text_size(page.glyphs)
