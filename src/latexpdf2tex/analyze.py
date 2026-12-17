@@ -840,6 +840,24 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             r.unresolved = unresolved
             r.unknown_nodes = unknown
 
+    # For a large inline formula the "largest glyph" can be an operator whose
+    # baseline is far from the text baseline (e.g. the σ(...)=... formula with
+    # \prod limits on Lecture 2 page 5).  Attach the region to the modal glyph
+    # baseline instead, so the whole row is not shifted by 11.4 pt.
+    from collections import Counter
+    for r in regions:
+        if r.style != "inline":
+            continue
+        ys = [round(glyph_by_id[i].y, 2) for i in r.glyph_ids if i in glyph_by_id]
+        if len(ys) >= 20:
+            y, n = Counter(ys).most_common(1)[0]
+            if n >= 2:
+                r.reps_y = float(y)
+            if len(ys) >= 20 and "\\limits" in r.latex:
+                # A wide formula with forced limits is display style even if
+                # the inline detector missed it.
+                r.style = "display"
+
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
     for i, r in enumerate(regions):
