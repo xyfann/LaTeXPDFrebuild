@@ -379,8 +379,10 @@ def _split_on_lm_text_punctuation(gs: list[Any]) -> list[list[Any]]:
     cur: list[Any] = []
     for g in sorted(gs, key=lambda g: g.x):
         base = (g.font.base_name or "")
-        is_punct = (base.startswith("LMRoman")
-                    and (g.unicode or "") in "(),.;:!?[]-")
+        # Any LMRoman glyph inside a math region is text, not a math letter:
+        # real math in xdvipdfmx documents uses CM math fonts.  Split it back
+        # to prose (e.g. the words "for all" / "if" inside a display).
+        is_punct = base.startswith("LMRoman")
         if is_punct:
             if cur:
                 out.append(cur); cur = []
@@ -594,6 +596,14 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             page, group, [], Style.TEXT)
         if not late:
             continue  # leave it as prose + warning rather than guessing
+        # A recovered orphan keeps its original size: scripts recovered out of
+        # a formula are CMMI8/CMMI6, but a bare TEXT parse would rebuild them
+        # at CMMI12.  Select the TeX style explicitly.
+        body_for_size = body_size or _body_text_size(page.glyphs)
+        if g.size < 0.55 * body_for_size:
+            late = r"\scriptscriptstyle " + late
+        elif g.size < 0.85 * body_for_size:
+            late = r"\scriptstyle " + late
         bbox = BBox.union([x.bbox for x in group])
         regions.append(Region(
             id=len(regions), page=page.page, style="inline",
@@ -603,6 +613,41 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             unknown_nodes=unknown, source="orphan-glyph",
             reps_y=float(g.y), reps_x=float(g.x),
         ))
+
+    # A display is parsed as one glyph set; if it contains LMRoman text-font
+    # words ("for all", "if", ...), pdfmath serialises them as \\mathit and the
+    # rebuild uses CMTI instead of the original LMRoman italic.  Split every
+    # region that contains such text glyphs into math-only runs + prose glyphs.
+    split_regions: list[Region] = []
+    for r in regions:
+        if r.source == "diagram":
+            split_regions.append(r)
+            continue
+        gs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+        if not any((g.font.base_name or "").startswith("LMRoman") for g in gs):
+            split_regions.append(r)
+            continue
+        segs = _split_on_lm_text_punctuation(gs)
+        for seg in segs:
+            bbox = BBox(min(g.x for g in seg), min(g.y for g in seg),
+                        max(g.x + g.width for g in seg),
+                        max(g.y + g.height for g in seg))
+            style = Style.DISPLAY if r.style == "display" else Style.TEXT
+            rs = [rule for rule in page.rules
+                  if bbox.x0 - 0.1 <= rule.bbox.cx <= bbox.x1 + 0.1
+                  and bbox.y0 - 0.1 <= rule.bbox.cy <= bbox.y1 + 0.1]
+            late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
+                page, seg, rs, style)
+            rep = max(seg, key=lambda g: (round(g.size, 2), g.width))
+            split_regions.append(Region(
+                id=len(split_regions), page=page.page, style=r.style,
+                bbox=tuple(bbox.as_list()), glyph_ids=[g.id for g in seg],
+                latex=late, confidence=conf, structural_confidence=structural,
+                spacing_confidence=spacing, unresolved=unresolved,
+                unknown_nodes=unknown, source="lm-text-split",
+                reps_y=float(rep.y), reps_x=float(bbox.x0),
+            ))
+    regions = split_regions
 
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
