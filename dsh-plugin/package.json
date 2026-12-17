@@ -1,6 +1,6 @@
 {
   "name": "@local/latexpdf2tex",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "private": true,
   "type": "module",
   "description": "DSH tools for the latexpdf2tex converter (LaTeX-generated PDFs only)",

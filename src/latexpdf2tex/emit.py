@@ -146,6 +146,11 @@ def sanitize_math_unicode(latex: str) -> str:
     # surd so the document still compiles; the roundtrip report will expose
     # any geometric difference that remains.
     s = latex
+    # pdfmath sometimes turns the whitespace in "..., x" into an explicit
+    # \mskip before the punctuation.  LaTeX already supplies the correct
+    # spacing there; keeping that glue shifts the rest of the line (Lecture 2
+    # page 4 region 15 is exactly 2.97mu = 1.98pt too wide).
+    s = re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*(?=[,.;:!?)\]])", "", s)
     for ch, repl in (("\u0302", r"\hat{}"), ("\u0303", r"\tilde{}"),
                      ("\u0304", r"\bar{}"), ("\u0338", r"\not"),
                      ("\u221a", r"\surd")):
