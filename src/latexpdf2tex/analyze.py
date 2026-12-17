@@ -662,8 +662,8 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     while changed:
         changed = False
         for i, o in enumerate(regions):
-            if (o.source != "orphan-glyph" or o.style != "inline"
-                    or not o.latex.lstrip().startswith(r"\mathrm{")):
+            if (o.source not in ("orphan-glyph", "orphan-cmr-merged")
+                    or o.style != "inline" or r"\mathrm{" not in o.latex):
                 continue
             best_j = None
             best_gap = None
