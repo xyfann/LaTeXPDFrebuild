@@ -73,3 +73,33 @@ roundtrip_max_offset_pt: 0.3523
   not a proof of coverage for arbitrary LaTeX packages.
 - Complex diagrams/TikZ or raster figures are not silently guessed; they are
   reported as unresolved.
+
+## Complex TikZ probe (expected failure in v0.1)
+
+A self-authored TikZ test was appended to the suite
+(`tests/test_tikz_unsupported.py`): one page, 113 glyphs, four circular nodes,
+straight + bent + Bézier arrows, a filled blue circle, a caption and one
+inline formula.
+
+Observed result after adding explicit vector-graphics detection:
+
+```
+CHECK tikz_complex.pdf: pages=1 glyphs=113 math_regions=2 unresolved=1
+  roundtrip: {'exact': 0, 'shifted': 0, 'different': 1} tolerance_pt: 1.75
+exit=1
+```
+
+and in the report:
+
+```
+unsupported vector graphics: 13 curved/filled path(s), bbox pdf top-left
+pt=[222.7, 180.3, 387.5, 302.2]; not represented in the emitted LaTeX
+roundtrip_max_offset_pt = 47.1582
+```
+
+Rules reported by the extractor: original 15 vs rebuilt 2 (`rules_match=false`).
+Conclusion: v0.1 does **not** reconstruct complex TikZ/vector graphics. The
+unsupported-art warning (page + bbox) and the failed roundtrip are the honest
+outcome; the generated files must not be treated as a valid conversion. A full
+TikZ decompiler/renderer fallback is future work (e.g. preserving the vector
+drawing as an embeddable object instead of reconstructing its authoring code).

@@ -95,8 +95,43 @@ def analyze_document(pdf: str | Path) -> tuple[list[PageAnalysis], LayoutMetrics
         raise LatexPdf2TexError("encrypted PDFs are not supported")
     pages = list(extract_pages(str(path)))
     analyses = [analyze_page(p) for p in pages]
+    _flag_vector_graphics(path, analyses)
     metrics = infer_metrics(analyses)
     return analyses, metrics, md
+
+
+def _flag_vector_graphics(path: Path, analyses: list[PageAnalysis]) -> None:
+    """Flag curved/filled vector art that the text+rule reconstructor ignores.
+
+    Straight rules (fraction bars, table rules) and glyphs are modelled.  A
+    TikZ/pgfplots picture, rounded node, curve, shading, ... is not: make that
+    explicit in the report instead of silently omitting it.  (The roundtrip
+    verifier would fail anyway; the warning makes the unresolved count honest.)
+    """
+    try:
+        with fitz.open(path) as doc:
+            for i, page in enumerate(doc):
+                if i >= len(analyses):
+                    break
+                bad = []
+                for d in page.get_drawings():
+                    has_curve = any(it[0] == "c" for it in d.get("items", []))
+                    if has_curve or d.get("fill") is not None:
+                        bad.append(d)
+                if not bad:
+                    continue
+                rect = fitz.Rect(bad[0]["rect"])
+                for d in bad[1:]:
+                    rect |= fitz.Rect(d["rect"])
+                analyses[i].warnings.append(
+                    "unsupported vector graphics: %d curved/filled path(s), bbox pdf "
+                    "top-left pt=[%.1f, %.1f, %.1f, %.1f]; not represented in the "
+                    "emitted LaTeX" %
+                    (len(bad), rect.x0, rect.y0, rect.x1, rect.y1))
+    except Exception:
+        # The report will still carry the roundtrip failure; a possible
+        # detection failure should not prevent that.
+        pass
 
 
 def _region_report(r, a: PageAnalysis) -> dict[str, Any]:
@@ -125,7 +160,8 @@ def conversion_report(analyses: list[PageAnalysis], metrics: LayoutMetrics,
         n = len(a.glyphs)
         total_glyphs += n
         unres = sum(len(r.unresolved) for r in a.regions) + len(
-            [w for w in a.warnings if "uncovered math-font" in w])
+            [w for w in a.warnings
+             if "uncovered math-font" in w or "unsupported vector graphics" in w])
         total_unresolved += unres
         pages.append({
             "page": a.page,

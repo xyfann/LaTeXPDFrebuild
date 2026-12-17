@@ -25,6 +25,12 @@ Requirements: Python ≥ 3.10, `pymupdf`, `pdfminer.six`, `pdfmath==0.1.0`
 `xelatex`; `xy` package for Xy-pic diagrams). The test system was Python 3.14,
 TeX Live 2024, DSH 0.3.0-rc.3.
 
+For this machine the package is installed in editable mode from this checkout
+(`python -m pip install -e . --no-deps`); `python -m latexpdf2tex …` works from
+any directory. The `Scripts` directory of this Python is not on PATH, so use
+`python -m latexpdf2tex` (or add that directory to PATH) rather than relying
+on the bare console command.
+
 ## CLI
 
 ```powershell
@@ -127,6 +133,11 @@ the original:
   Xy-pic diagrams, custom fonts, images and multi-column layouts can leave
   unresolved regions; those are recorded in the report with page + bbox and a
   visible placeholder in output instead of being dropped.
+- **Complex TikZ test (v0.1):** a 1-page, 113-glyph TikZ figure with rounded
+  nodes, curved arrows and a filled circle is **not** supported. The converter
+  records an `unsupported vector graphics` finding (curved/filled paths +
+  bbox), the roundtrip verdict is `different`, and `convert` exits non-zero.
+  It is never reported as a pass. See [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 - Exact spacing depends on the installed TeX version and package versions; a
   different TeX Liveyear can change a tie-break. The verifier will say so.
 - No original `.tex` source recovery is attempted (LaTeX → PDF is many-to-one).
@@ -144,6 +155,8 @@ python -m unittest discover -s tests -v
   round-trips it (skips without pdflatex).
 - `tests/test_lecture1.py` runs the full acceptance on the locally copied
   Lecture 1 (skips on a clean checkout where the gitignored fixture is absent).
+- `tests/test_tikz_unsupported.py` builds a complex TikZ figure and asserts
+  that v0.1 reports it as unsupported and fails the roundtrip (no false pass).
 - `tests/test_unit.py` covers scope rejection, math normalization and helpers.
 
 Acceptance numbers and exact commands are in
@@ -158,6 +171,19 @@ conversion itself. Install it from **Plugins → Add plugin** with the
 `dsh-plugin` directory (or via `plugin_manager` `install_bundle`). It is
 optional: the Python package works by itself.
 
+### So DSH reaches for it automatically
+
+This repository also contains a global-skill definition in
+[`skill/SKILL.md`](skill/SKILL.md). It is installed for the current user at
+`~/.dsh/skills/latexpdf2tex/SKILL.md`; DSH's skill catalog lists it as
+`latexpdf2tex`, with a `whenToUse` trigger for LaTeX-generated PDF → LaTeX /
+Markdown / roundtrip requests. An agent seeing such a request loads the skill
+and calls `python -m latexpdf2tex inspect` / `convert` / `verify` directly —
+no DSH-specific progress or server is needed.
+
+To install it for another DSH profile/user, copy `skill/SKILL.md` to
+`<DSH home>/skills/latexpdf2tex/SKILL.md`.
+
 ## License and credits
 
 MIT. Glyph/rule extraction and the math tree/LaTeX serializer are provided by
@@ -165,4 +191,3 @@ the installed [pdfmath](https://github.com/adamdeprince/pdfmath) 0.1.0
 (MIT) — a dependency, not a bundled copy. `latexpdf2tex` adds the document
 layer, layout reconstruction, calibration, Markdown emitter, verifier and
 DSH integration.
-
