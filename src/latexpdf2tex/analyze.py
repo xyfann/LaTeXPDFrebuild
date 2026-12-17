@@ -380,7 +380,7 @@ def _split_on_lm_text_punctuation(gs: list[Any]) -> list[list[Any]]:
     for g in sorted(gs, key=lambda g: g.x):
         base = (g.font.base_name or "")
         is_punct = (base.startswith("LMRoman")
-                    and (g.unicode or "") in "(),.;:!?[]")
+                    and (g.unicode or "") in "(),.;:!?[]-")
         if is_punct:
             if cur:
                 out.append(cur); cur = []
@@ -565,18 +565,39 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         # Latin-Modern document text is LMRoman, so a CM operator left outside
         # a region would come back in the wrong font; recover it as math too.
         if is_math_family(g.font.family) or (
-                has_lm_text and g.unicode in MATH_CM_OPERATORS
-                and not (g.font.base_name or "").startswith("LMRoman")):
+                has_lm_text
+                and not (g.font.base_name or "").startswith("LMRoman")
+                and (g.unicode in MATH_CM_OPERATORS
+                     or (g.font.base_name or "").startswith("CMR"))):
             orphan_gs.append(g)
 
-    for g in orphan_gs:
+    # In LM-text documents an uncovered CMR (upright CM) run is usually a
+    # math operator name such as "Aut", "GL" or "Hom" typeset with
+    # \mathrm{...}.  Group adjacent CMR glyphs so pdfmath can serialize the
+    # whole word; parsing single letters would turn them into math italics.
+    cmr_gs = sorted([g for g in orphan_gs
+                     if (g.font.base_name or "").startswith("CMR")], key=lambda g: g.x)
+    cmr_groups: list[list[Any]] = []
+    for g in cmr_gs:
+        if (cmr_groups and abs(g.y - cmr_groups[-1][-1].y) < 0.8
+                and g.x - (cmr_groups[-1][-1].x + cmr_groups[-1][-1].width) <= 1.8):
+            cmr_groups[-1].append(g)
+        else:
+            cmr_groups.append([g])
+    other_orphans = [g for g in orphan_gs
+                     if not (g.font.base_name or "").startswith("CMR")]
+
+    from pdfmath.geometry.bbox import BBox
+    for group in [[g] for g in other_orphans] + cmr_groups:
+        g = group[0]
         late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
-            page, [g], [], Style.TEXT)
+            page, group, [], Style.TEXT)
         if not late:
             continue  # leave it as prose + warning rather than guessing
+        bbox = BBox.union([x.bbox for x in group])
         regions.append(Region(
             id=len(regions), page=page.page, style="inline",
-            bbox=tuple(g.bbox.as_list()), glyph_ids=[g.id], latex=late,
+            bbox=tuple(bbox.as_list()), glyph_ids=[x.id for x in group], latex=late,
             confidence=conf, structural_confidence=structural,
             spacing_confidence=spacing, unresolved=unresolved,
             unknown_nodes=unknown, source="orphan-glyph",
