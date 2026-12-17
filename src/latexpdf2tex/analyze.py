@@ -653,8 +653,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # \scriptstyle; parsing it as TEXT would rebuild it as CMMI12.
     body_for_size = body_size or _body_text_size(page.glyphs)
     for r in regions:
-        if r.style != "display" and r.latex and not r.latex.startswith(
-                (r"\scriptstyle", r"\scriptscriptstyle")):
+        if (r.style != "display" and len(r.glyph_ids) == 1 and r.latex
+                and not r.latex.startswith(
+                (r"\scriptstyle", r"\scriptscriptstyle"))):
             rgs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
             if rgs and max(g.size for g in rgs) < 0.85 * body_for_size:
                 r.latex = (r"\scriptscriptstyle " + r.latex
