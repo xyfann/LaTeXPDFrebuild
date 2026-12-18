@@ -380,10 +380,15 @@ def render_document_latex(analyses: list[PageAnalysis], metrics: LayoutMetrics,
     lines.append(r"\usepackage{amsmath,amssymb}")
     if any(r.style == "diagram" for a in analyses for r in a.regions):
         lines.append(r"\usepackage[all,cmtip]{xy}")
+    # During calibration use a taller probe page so a high box cannot push its
+    # last row to the next page before we have measured and corrected it.
+    # calibrate.py subtracts the same padding from \pdflastypos.
+    probe_pad = 300.0 if probe else 0.0
+    probe_height = m.page_height + probe_pad
     lines.append(
         r"\usepackage[paperwidth=%.3fpt,paperheight=%.3fpt,left=%.3fpt,textwidth=%.3fpt,"
         r"top=0pt,textheight=%.3fpt,nohead,nofoot]{geometry}" %
-        (m.page_width, m.page_height, m.left, m.text_width, m.page_height))
+        (m.page_width, probe_height, m.left, m.text_width, probe_height))
     lines.append(r"\pagestyle{empty}")
     lines.append(r"\parindent=0pt")
     lines.append(r"\parskip=0pt")

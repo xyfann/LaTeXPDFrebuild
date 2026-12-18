@@ -83,7 +83,9 @@ def calibrate_layout(analyses: list[PageAnalysis], metrics: LayoutMetrics,
                 if page != flat_page[k]:
                     raise CalibrationError(
                         f"row {k} was shipped on page {page}, expected {flat_page[k]}")
-                measured = value / 65536.0
+                # render_document_latex(probe=True) uses a page 300pt taller
+                # than the real page; \pdflastypos is measured from its bottom.
+                measured = value / 65536.0 - 300.0
                 errors.append(flat_targets[k] - measured)
             maxerr = max((abs(e) for e in errors), default=0.0)
             history.append(round(maxerr, 4))
@@ -105,4 +107,3 @@ def calibrate_layout(analyses: list[PageAnalysis], metrics: LayoutMetrics,
     converged = bool(history) and history[-1] <= tolerance
     return fit, {"iterations": len(history), "max_error_history_pt": history,
                  "converged": converged, "tolerance_pt": tolerance}
-
