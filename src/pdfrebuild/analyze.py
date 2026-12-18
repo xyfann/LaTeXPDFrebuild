@@ -360,12 +360,18 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
             if is_combining:
                 if not (bx0 - 1.5 <= g.x <= bx1 + 1.5):
                     continue
-                # Use the region's actual vertical span: for a script-only
-                # region reps_y can be a lowered/raised baseline, while the
-                # accent still overlaps the region box.
-                if gy1 < by0 - 1.5 or gy0 > by1 + 1.5:
+                # A combining accent sits above an existing glyph in the
+                # region (never 8pt below a separate formula line above).
+                cands = [glyphs[gid] for gid in info["ids"]
+                         if gid in glyphs
+                         and not (glyphs[gid].unicode and unicodedata.combining(glyphs[gid].unicode[0]))
+                         and glyphs[gid].x - 2.0 <= g.x + g.width
+                         and g.x <= glyphs[gid].x + glyphs[gid].width + 2.0
+                         and 0.0 <= g.y - glyphs[gid].y <= 0.85 * maxsize]
+                if not cands:
                     continue
-                score = abs((gx0 + gx1) / 2 - max(bx0, min((gx0 + gx1) / 2, bx1)))
+                best_base = min(cands, key=lambda b: abs((b.x + b.width / 2.0) - (gx0 + gx1) / 2.0) + abs(g.y - b.y))
+                score = abs((best_base.x + best_base.width / 2.0) - (gx0 + gx1) / 2.0) + max(0.0, g.y - (best_base.y + best_base.height))
             elif (is_math_family((g.font.family or "") + " " + (g.font.base_name or ""))
                   and (g.size < 0.9 * maxsize
                        or (g.unicode in ".,;:"
@@ -373,12 +379,49 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
                 # Punctuation is often split off the formula by the baseline
                 # detector (e.g. ",...," or a sentence-final period).  Allow
                 # it a slightly wider horizontal reach than a script glyph.
-                hpad = 0.6 * maxsize if g.unicode in ".,;:" else 2.0
+                cmex_gs = [
+                    glyphs[gid] for gid in info["ids"]
+                    if gid in glyphs and (glyphs[gid].font.base_name or "").startswith("CMEX")
+                ]
+                has_cmex = bool(cmex_gs)
+                near_cmex = any(
+                    g.x + g.width >= op.x - 1.2 * maxsize
+                    and g.x <= op.x + op.width + 1.2 * maxsize
+                    for op in cmex_gs
+                )
+                hpad = (0.6 * maxsize if g.unicode in ".,;:"
+                        else 1.2 * maxsize if near_cmex
+                        else 2.0)
                 if gx1 < bx0 - hpad or gx0 > bx1 + hpad:
                     continue
                 vgap = max(0.0, by0 - gy1, gy0 - by1)
                 if vgap > 0.6 * maxsize:
                     continue
+                # Without a tall CMEX operator or horizontal rule, a script glyph
+                # cannot belong to a baseline 10+ pt away (stops a line's big-op
+                # lower limit from attaching to the prose formula below it).
+                if g.size < 0.85 * maxsize and not has_cmex:
+                    dy_down = info["reps_y"] - g.y
+                    dy_up = g.y - info["reps_y"]
+                    if dy_down > 0.55 * maxsize or dy_up > 0.85 * maxsize:
+                        has_rule_here = any(
+                            bx0 - 1.0 <= ru.bbox.cx <= bx1 + 1.0
+                            and by0 - 2.0 <= ru.bbox.cy <= by1 + 2.0
+                            for ru in page.rules
+                        )
+                        if not has_rule_here:
+                            continue
+                if g.size < 0.62 * maxsize and (info["reps_y"] > gy1 or gx0 < bx0 - 0.5):
+                    # A second-order superscript (scriptscriptstyle) cannot hang
+                    # below the bottom of a body-size line above; it belongs to
+                    # a script-size base on its own line.
+                    has_script_peer = any(
+                        glyphs[gid].size < 0.85 * maxsize
+                        and abs(g.y - glyphs[gid].y) <= 0.55 * maxsize
+                        for gid in info["ids"] if gid in glyphs
+                    )
+                    if not has_script_peer:
+                        continue
                 # prefer vertically closest, then horizontally inside
                 hgap = max(0.0, bx0 - gx1, gx0 - bx1)
                 score = vgap + 0.25 * hgap
@@ -485,7 +528,13 @@ def _pick_rep_y(glyphs: list[Any], fallback: float = 0.0) -> float:
     best_count = max(counts.values())
     tied_ys = {y for y, c in counts.items() if c == best_count}
     cands = [g for g in full if round(float(g.y), 2) in tied_ys]
-    rep = max(cands, key=lambda g: (round(g.size, 2), g.width))
+    # On ties (e.g. "\sim =" where ~ floats 3.8pt above =), prefer CMR/CMMI
+    # over CMSY so the relation baseline (=) wins over the floating tilde.
+    rep = max(cands, key=lambda g: (
+        round(g.size, 2),
+        not (g.font.base_name or "").startswith("CMSY"),
+        g.width,
+    ))
     return float(rep.y)
 
 
@@ -499,24 +548,24 @@ def _split_on_intervening_prose(
     if len(seg) < 2:
         return [seg] if seg else []
     seg_sorted = sorted(seg, key=lambda g: g.x)
-    rep_y = _pick_rep_y(seg_sorted)
+    sy0 = min(g.y for g in seg_sorted)
+    sy1 = max(g.y + g.height for g in seg_sorted)
     prose = [
         g for g in all_glyphs
         if g.id not in owned_ids
         and g.unicode and g.unicode.strip()
-        and abs(g.y - rep_y) <= 0.45 * body_size
+        and sy0 - 0.35 * body_size <= g.y <= sy1 + 0.35 * body_size
         and g.size >= 0.8 * body_size
     ]
-    if not prose:
-        return [seg_sorted]
     out: list[list[Any]] = []
     cur: list[Any] = [seg_sorted[0]]
     cur_x1 = seg_sorted[0].x + seg_sorted[0].width
     for g in seg_sorted[1:]:
         gap = g.x - cur_x1
-        has_intervening = False
+        has_intervening = ((g.unicode or "") == "√" and (cur[-1].unicode or "") == "√"
+                           and gap > 1.0)
         if gap > 0.6 * body_size:
-            has_intervening = any(
+            has_intervening = has_intervening or any(
                 cur_x1 - 0.5 <= pg.x and (pg.x + pg.width) <= g.x + 0.5
                 for pg in prose
             )
@@ -582,6 +631,152 @@ def _split_on_lm_text_punctuation(
     if cur:
         out.append(cur)
     return out
+
+
+def _build_cases_latex(
+    page: PageExtract,
+    eq: EquationRegion,
+) -> Optional[tuple[str, list[int], float]]:
+    """Reconstruct a displayed ``\\begin{cases} ... \\end{cases}`` equation.
+
+    Returns ``(latex, kept_glyph_ids, reps_y)`` or ``None`` if ``eq`` is not a
+    single-left-brace cases display.
+    """
+    glyph_by_id = {g.id: g for g in page.glyphs}
+    gs = [glyph_by_id[i] for i in eq.glyph_ids if i in glyph_by_id]
+    braces = [g for g in gs
+              if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "{"]
+    if len(braces) != 1:
+        return None
+    if any((g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "}" for g in gs):
+        return None
+    brace = braces[0]
+    ordinary = [g for g in gs if g is not brace and g.unicode and g.unicode.strip()]
+    if not ordinary:
+        return None
+    maxsize = max(g.size for g in ordinary)
+
+    # Prune any glyphs belonging to a separate paragraph below the brace
+    # (e.g. a \sum on the line below L6 p5's cases).
+    rhs_big = [g for g in ordinary
+               if g.x > brace.x + brace.width - 0.5
+               and g.size >= 0.85 * maxsize
+               and (g.unicode or "") != "√"
+               and not (g.font.base_name or "").startswith("CMEX")
+               and brace.y - 3.2 * maxsize <= g.y <= brace.y + 0.5 * maxsize]
+    row_ys: list[float] = []
+    for g in sorted(rhs_big, key=lambda g: -g.y):
+        if not row_ys or abs(g.y - row_ys[-1]) > 0.65 * maxsize:
+            row_ys.append(float(g.y))
+    if len(row_ys) < 2:
+        return None
+
+    min_keep_y = min(row_ys) - 0.6 * maxsize
+    kept = [g for g in gs if g.y >= min_keep_y]
+    kept_ids = [g.id for g in kept]
+
+    lhs_gs = [g for g in kept if g is not brace and g.x + g.width <= brace.x + 1.0]
+    rhs_gs = [g for g in kept if g is not brace and g.x >= brace.x + brace.width - 1.0]
+    if not rhs_gs:
+        return None
+
+    def _parse_chunk(chunk_gs: list[Any], style: Style) -> str:
+        if not chunk_gs:
+            return ""
+        chunk_sorted = sorted(chunk_gs, key=lambda g: g.x)
+        # Split out pure LMRoman prose words (like "if", "otherwise") inside
+        # a cases cell so pdfmath does not mis-typeset them.
+        parts: list[str] = []
+        cur_m: list[Any] = []
+        cur_t: list[Any] = []
+
+        def _flush_m():
+            if not cur_m:
+                return
+            ub = BBox.union([g.bbox for g in cur_m])
+            rs = [ru for ru in page.rules
+                  if ub.x0 - 0.5 <= ru.bbox.cx <= ub.x1 + 0.5
+                  and ub.y0 - 2.0 <= ru.bbox.cy <= ub.y1 + 2.0]
+            late, _, _, _, _, _ = _parse_and_build(page, cur_m, rs, style)
+            if late:
+                parts.append(late)
+            cur_m.clear()
+
+        def _flush_t():
+            if not cur_t:
+                return
+            txt = "".join(glyph_text(g) for g in cur_t)
+            is_it = any("Italic" in (g.font.base_name or "") or "TI" in (g.font.base_name or "")
+                        for g in cur_t)
+            parts.append((r"\textit{" if is_it else r"\text{") + txt + "}")
+            cur_t.clear()
+
+        for g in chunk_sorted:
+            if (g.font.base_name or "").startswith("LMRoman"):
+                _flush_m()
+                cur_t.append(g)
+            else:
+                _flush_t()
+                cur_m.append(g)
+        _flush_m()
+        _flush_t()
+        return " ".join(parts)
+
+    from pdfmath.geometry.bbox import BBox
+    lhs_latex = _parse_chunk(lhs_gs, Style.DISPLAY)
+
+    # Assign every RHS glyph to one of the row_ys baselines.
+    # Full-size glyphs snap to their baseline; smaller scripts/radicals snap
+    # to the row whose horizontal+vertical span is closest.
+    rows_gs: list[list[Any]] = [[] for _ in row_ys]
+    for g in rhs_big:
+        li = min(range(len(row_ys)), key=lambda i: abs(g.y - row_ys[i]))
+        rows_gs[li].append(g)
+    big_set = {g.id for g in rhs_big}
+    for g in rhs_gs:
+        if g.id in big_set:
+            continue
+        # Prefer a row with a small glyph or rule near this x/y, otherwise nearest baseline.
+        li = min(
+            range(len(row_ys)),
+            key=lambda i: (
+                0.0 if row_ys[i] - 0.5 * maxsize <= g.y <= row_ys[i] + 1.05 * maxsize
+                else abs(g.y - row_ys[i])
+            ),
+        )
+        rows_gs[li].append(g)
+
+    case_lines: list[str] = []
+    for rgs in rows_gs:
+        if not rgs:
+            continue
+        # Split row into columns at a wide horizontal gap (>= 1.4 * maxsize)
+        # between consecutive clusters.  \begin{cases} only permits 2 columns
+        # (at most one "&" per row), so split only at the widest column gap
+        # when one exists.
+        rgs_sorted = sorted(rgs, key=lambda g: g.x)
+        best_split = None
+        best_gap = 1.1 * maxsize
+        cur_x1 = rgs_sorted[0].x + rgs_sorted[0].width
+        for idx, g in enumerate(rgs_sorted[1:], 1):
+            gap = g.x - cur_x1
+            if gap >= best_gap:
+                best_gap = gap
+                best_split = idx
+            cur_x1 = max(cur_x1, g.x + g.width)
+        if best_split is not None:
+            cols = [rgs_sorted[:best_split], rgs_sorted[best_split:]]
+        else:
+            cols = [rgs_sorted]
+        col_strs = [_parse_chunk(c, Style.TEXT) for c in cols]
+        case_lines.append(" & ".join(s for s in col_strs if s))
+
+    if len(case_lines) < 2:
+        return None
+    full_latex = ((lhs_latex + " ") if lhs_latex else "") + r"\begin{cases} " + r" \\ ".join(case_lines) + r" \end{cases}"
+    lhs_big = [g for g in lhs_gs if g.size >= 0.85 * maxsize and not (g.font.base_name or "").startswith("CMEX")]
+    reps_y = _pick_rep_y(lhs_big, row_ys[0]) if lhs_big else row_ys[0]
+    return full_latex, kept_ids, reps_y
 
 
 def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAnalysis:
@@ -680,6 +875,23 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 source="xymatrix-reconstruction", flags=["xymatrix"],
                 reps_y=float(reps_y),
                 reps_x=float(eq.bbox.x0),
+            ))
+            continue
+        cases_res = _build_cases_latex(page, eq)
+        if cases_res is not None:
+            cases_latex, kept_ids, cases_reps_y = cases_res
+            kept_gs = [glyph_by_id[i] for i in kept_ids if i in glyph_by_id]
+            cb = BBox.union([g.bbox for g in kept_gs]) if kept_gs else eq.bbox
+            # Update display_glyph_set so pruned lines below can become inline math.
+            display_glyph_set -= (set(eq.glyph_ids) - set(kept_ids))
+            regions.append(Region(
+                id=len(regions), page=page.page, style="display",
+                bbox=tuple(cb.as_list()), glyph_ids=kept_ids,
+                latex=cases_latex, confidence=1.0,
+                structural_confidence=1.0, spacing_confidence=1.0,
+                source="cases-reconstruction", flags=["cases"],
+                reps_y=float(cases_reps_y),
+                reps_x=float(cb.x0),
             ))
             continue
         regions.append(_region_from_equation(page, eq, Style.DISPLAY, len(regions), "display"))
@@ -841,6 +1053,15 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         if not any((g.font.base_name or "").startswith("LMRoman") for g in gs):
             split_regions.append(r)
             continue
+        # Never split a \begin{cases} display containing a CMEX left brace at
+        # embedded LMRoman text words (e.g. "if", "otherwise"): splitting it
+        # destroys the brace and breaks multiline limits inside cases.
+        if r.style == "display" and any(
+            (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "{"
+            for g in gs
+        ):
+            split_regions.append(r)
+            continue
         segs = _split_on_lm_text_punctuation(gs, multiline=(r.style == "display"))
         for seg in segs:
             bbox = BBox(min(g.x for g in seg), min(g.y for g in seg),
@@ -991,6 +1212,202 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 break
             if merged:
                 break
+
+    # Merge a detached radical sign ("√") with the radicand region sitting
+    # immediately to its right/below, and merge a detached script-only limit
+    # region (e.g. "i+j=r+s" or "n=0") sitting directly above/below a CMEX10
+    # big operator.
+    big_ops = set("∑∏⨁⋂⋃∫∮⨆⨅⋁⋀")
+    special_merged = True
+    while special_merged:
+        special_merged = False
+        for i in range(len(regions)):
+            a = regions[i]
+            a_gs = [glyph_by_id[x] for x in a.glyph_ids if x in glyph_by_id]
+            if not a_gs:
+                continue
+            # Case 1: standalone radical sign "√" + adjacent radicand inline region
+            if (a.style == "inline" and len(a_gs) == 1
+                    and (a_gs[0].unicode or "") == "√"):
+                best_j = None
+                best_d = None
+                for j, b in enumerate(regions):
+                    if i == j or b.style != "inline":
+                        continue
+                    hgap = max(0.0, b.bbox[0] - a.bbox[2], a.bbox[0] - b.bbox[2])
+                    vgap = max(0.0, b.bbox[1] - a.bbox[3], a.bbox[1] - b.bbox[3])
+                    if b.bbox[2] >= a.bbox[2] - 1.0 and hgap <= 4.0 and vgap <= 4.0:
+                        d = hgap + vgap
+                        if best_d is None or d < best_d:
+                            best_d, best_j = d, j
+                if best_j is not None:
+                    b = regions[best_j]
+                    ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
+                    gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+                    ub = BBox.union([g.bbox for g in gs])
+                    rs = [rule for rule in page.rules
+                          if ub.x0 - 1.0 <= rule.bbox.cx <= ub.x1 + 1.0
+                          and ub.y0 - 2.0 <= rule.bbox.cy <= ub.y1 + 2.0]
+                    late, conf, st, sp, unres, unk = _parse_and_build(page, gs, rs, Style.TEXT)
+                    if late:
+                        b.glyph_ids = ids
+                        b.latex = late
+                        b.confidence = conf
+                        b.structural_confidence = st
+                        b.spacing_confidence = sp
+                        b.unresolved = unres
+                        b.unknown_nodes = unk
+                        b.bbox = tuple(ub.as_list())
+                        b.source = "radical-merged"
+                        b.reps_y = _pick_rep_y(gs, b.reps_y)
+                        b.reps_x = float(b.bbox[0])
+                        del regions[i]
+                        special_merged = True
+                        break
+            # Case 2: detached script-only limit sitting over/under a CMEX big operator
+            if a.style == "inline" and max(g.size for g in a_gs) < 0.85 * body_for_size:
+                best_j = None
+                best_v = None
+                for j, b in enumerate(regions):
+                    if i == j or b.style not in ("inline", "display"):
+                        continue
+                    b_gs = [glyph_by_id[x] for x in b.glyph_ids if x in glyph_by_id]
+                    ops = [g for g in b_gs
+                           if ((g.font.base_name or "").startswith("CMEX")
+                               and (g.unicode or "") in big_ops)]
+                    if not ops:
+                        continue
+                    for op in ops:
+                        ox = min(a.bbox[2], op.x + op.width) - max(a.bbox[0], op.x)
+                        vgap = max(0.0, op.y - a.bbox[3], a.bbox[1] - (op.y + op.height))
+                        # CMEX glyph's y is near top or bottom; also check b.bbox vertically
+                        vgap_box = max(0.0, b.bbox[1] - a.bbox[3], a.bbox[1] - b.bbox[3])
+                        v_eff = min(vgap, vgap_box)
+                        if ox >= -3.0 and v_eff <= 0.7 * body_for_size:
+                            if best_v is None or v_eff < best_v:
+                                best_v, best_j = v_eff, j
+                if best_j is not None:
+                    b = regions[best_j]
+                    ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
+                    gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+                    ub = BBox.union([g.bbox for g in gs])
+                    rs = [rule for rule in page.rules
+                          if ub.x0 - 0.5 <= rule.bbox.cx <= ub.x1 + 0.5
+                          and ub.y0 - 0.5 <= rule.bbox.cy <= ub.y1 + 0.5]
+                    st_enum = Style.DISPLAY if b.style == "display" else Style.TEXT
+                    late, conf, st, sp, unres, unk = _parse_and_build(page, gs, rs, st_enum)
+                    if late:
+                        b.glyph_ids = ids
+                        b.latex = late
+                        b.confidence = conf
+                        b.structural_confidence = st
+                        b.spacing_confidence = sp
+                        b.unresolved = unres
+                        b.unknown_nodes = unk
+                        b.bbox = tuple(ub.as_list())
+                        b.source = "limit-merged"
+                        b.reps_y = _pick_rep_y(gs, b.reps_y)
+                        b.reps_x = float(b.bbox[0])
+                        del regions[i]
+                        special_merged = True
+                        break
+            # Case 3: detached CMEX big-operator+limits sitting horizontally inside
+            # a same-line inline region (e.g. "c_i = u ... d_i" missing "\prod^r").
+            if a.style == "inline" and any(
+                (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") in big_ops
+                for g in a_gs
+            ) and not any(g.size >= 0.85 * body_for_size and not (g.font.base_name or "").startswith("CMEX") for g in a_gs):
+                ops = [g for g in a_gs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") in big_ops]
+                best_j = None
+                best_d = None
+                for j, b in enumerate(regions):
+                    if i == j or b.style != "inline":
+                        continue
+                    if b.bbox[0] - 2.0 <= a.bbox[0] and a.bbox[2] <= b.bbox[2] + 2.0:
+                        if any(0.0 <= op.y - b.reps_y <= 1.1 * body_for_size for op in ops):
+                            d = abs(b.reps_y - ops[0].y)
+                            if best_d is None or d < best_d:
+                                best_d, best_j = d, j
+                if best_j is not None:
+                    b = regions[best_j]
+                    ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
+                    gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+                    ub = BBox.union([g.bbox for g in gs])
+                    rs = [rule for rule in page.rules
+                          if ub.x0 - 0.5 <= rule.bbox.cx <= ub.x1 + 0.5
+                          and ub.y0 - 0.5 <= rule.bbox.cy <= ub.y1 + 0.5]
+                    late, conf, st, sp, unres, unk = _parse_and_build(page, gs, rs, Style.TEXT)
+                    if late:
+                        b.glyph_ids = ids
+                        b.latex = late
+                        b.confidence = conf
+                        b.structural_confidence = st
+                        b.spacing_confidence = sp
+                        b.unresolved = unres
+                        b.unknown_nodes = unk
+                        b.bbox = tuple(ub.as_list())
+                        b.source = "bigop-inside-merged"
+                        b.reps_y = _pick_rep_y(gs, b.reps_y)
+                        b.reps_x = float(b.bbox[0])
+                        del regions[i]
+                        special_merged = True
+                        break
+            if special_merged:
+                break
+
+    # A horizontal fraction rule can sit between two separate inline regions
+    # (e.g. orphan numerator "1" above and orphan denominator "2" below in
+    # "\frac{1}{2}").  Merge vertically paired inline regions bridged by a rule
+    # before attaching remaining rules.
+    frac_merged = True
+    while frac_merged:
+        frac_merged = False
+        for ru in page.rules:
+            if ru.bbox.height > 2.0 or ru.bbox.width < 2.0:
+                continue
+            # Skip radical overbars (a "√" glyph touches the rule's left end).
+            is_rad_bar = any(
+                (g.unicode or "") == "√"
+                and abs((g.x + g.width) - ru.bbox.x0) <= 2.5
+                and abs(g.y - ru.bbox.cy) <= 4.0
+                for g in all_glyphs
+            )
+            if is_rad_bar:
+                continue
+            above = [r for r in regions if r.style == "inline"
+                     and min(r.bbox[2], ru.bbox.x1) - max(r.bbox[0], ru.bbox.x0) >= 0.5
+                     and 0.0 <= r.bbox[1] - ru.bbox.cy <= 5.0]
+            below = [r for r in regions if r.style == "inline"
+                     and min(r.bbox[2], ru.bbox.x1) - max(r.bbox[0], ru.bbox.x0) >= 0.5
+                     and 0.0 <= ru.bbox.cy - r.bbox[3] <= 5.0]
+            if len(above) != 1 or len(below) != 1 or above[0] is below[0]:
+                continue
+            a, b = above[0], below[0]
+            if abs(a.reps_y - b.reps_y) > 0.95 * body_for_size:
+                continue
+            ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
+            gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+            ub = BBox.union([g.bbox for g in gs])
+            rs = [r0 for r0 in page.rules
+                  if ub.x0 - 0.5 <= r0.bbox.cx <= ub.x1 + 0.5
+                  and ub.y0 - 2.0 <= r0.bbox.cy <= ub.y1 + 2.0]
+            late, conf, st, sp, unres, unk = _parse_and_build(page, gs, rs, Style.TEXT)
+            if not late:
+                continue
+            a.glyph_ids = ids
+            a.bbox = tuple(ub.as_list())
+            a.latex = late
+            a.confidence = conf
+            a.structural_confidence = st
+            a.spacing_confidence = sp
+            a.unresolved = unres
+            a.unknown_nodes = unk
+            a.source = "fraction-merged"
+            a.reps_y = _pick_rep_y(gs, a.reps_y)
+            a.reps_x = float(ub.x0)
+            regions.remove(b)
+            frac_merged = True
+            break
 
     # A fraction/overline rule can sit just outside the glyph bbox (its centre
     # is 1-4 pt above the glyphs).  Inline detection then parses "a^{-1}" and
@@ -1422,6 +1839,100 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 r.reps_x = float(ub.x0)
         trimmed_regions.append(r)
     regions = trimmed_regions
+
+    # If an inline region starts with a tiny scriptscript glyph (6pt) hanging
+    # far below its own baseline while sitting directly above-right of a script
+    # region below (e.g. the "r" in g^{p^r} mistakenly attached to the line
+    # above), or contains a small script symbol (e.g. the "~" of \xrightarrow{\cong})
+    # hanging >0.55*body below its baseline while sitting directly over "=" / "\to"
+    # in an inline region below, transfer that glyph to the region below and reparse both.
+    body_for_ss = body_size or _body_text_size(page.glyphs)
+    for r in list(regions):
+        if r.style != "inline" or len(r.glyph_ids) < 2:
+            continue
+        rgs = sorted((glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id),
+                     key=lambda g: g.x)
+        cand_glyphs = []
+        first = rgs[0]
+        if first.size < 0.62 * body_for_ss and r.reps_y - (first.y + first.height) > 2.5:
+            cand_glyphs.append(first)
+        for g in rgs:
+            if (g is not first and g.size < 0.85 * body_for_ss
+                    and (g.unicode or "") == "∼"
+                    and r.reps_y - g.y > 0.55 * body_for_ss):
+                cand_glyphs.append(g)
+        for cg in cand_glyphs:
+            target = None
+            best_dist = None
+            for o in regions:
+                if o is r or o.style != "inline":
+                    continue
+                if cg is not first and r"\to" not in o.latex and r"\xrightarrow" not in o.latex:
+                    continue
+                if (o.bbox[0] - 2.0 <= cg.x <= o.bbox[2] + 4.0
+                        and 0.0 <= cg.y - o.reps_y <= 0.9 * body_for_ss):
+                    d = abs(cg.y - o.bbox[3]) + max(0.0, cg.x - o.bbox[2])
+                    if best_dist is None or d < best_dist:
+                        best_dist, target = d, o
+            if target is None:
+                continue
+            cur_rgs = sorted((glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id),
+                             key=lambda g: g.x)
+            new_rgs = [g for g in cur_rgs if g.id != cg.id]
+            if not new_rgs:
+                continue
+            ub_r = BBox.union([g.bbox for g in new_rgs])
+            rs_r = [ru for ru in page.rules
+                    if ub_r.x0 - 0.1 <= ru.bbox.cx <= ub_r.x1 + 0.1
+                    and ub_r.y0 - 0.1 <= ru.bbox.cy <= ub_r.y1 + 0.1]
+            l_r, c_r, st_r, sp_r, u_r, unk_r = _parse_and_build(page, new_rgs, rs_r, Style.TEXT)
+            new_tgs = sorted([glyph_by_id[i] for i in target.glyph_ids if i in glyph_by_id] + [cg],
+                             key=lambda g: g.x)
+            ub_t = BBox.union([g.bbox for g in new_tgs])
+            rs_t = [ru for ru in page.rules
+                    if ub_t.x0 - 0.1 <= ru.bbox.cx <= ub_t.x1 + 0.1
+                    and ub_t.y0 - 0.1 <= ru.bbox.cy <= ub_t.y1 + 0.1]
+            l_t, c_t, st_t, sp_t, u_t, unk_t = _parse_and_build(page, new_tgs, rs_t, Style.TEXT)
+            if l_r and l_t:
+                r.glyph_ids = [g.id for g in new_rgs]
+                r.bbox = tuple(ub_r.as_list())
+                r.latex = l_r; r.confidence = c_r; r.structural_confidence = st_r
+                r.spacing_confidence = sp_r; r.unresolved = u_r; r.unknown_nodes = unk_r
+                r.reps_y = _pick_rep_y(new_rgs, r.reps_y); r.reps_x = float(ub_r.x0)
+                target.glyph_ids = [g.id for g in new_tgs]
+                target.bbox = tuple(ub_t.as_list())
+                target.latex = l_t; target.confidence = c_t; target.structural_confidence = st_t
+                target.spacing_confidence = sp_t; target.unresolved = u_t; target.unknown_nodes = unk_t
+                target.reps_y = _pick_rep_y(new_tgs, target.reps_y); target.reps_x = float(ub_t.x0)
+
+    # Inside inline \frac{...}{...}, pdfmath can leave a 6pt subscript next to
+    # its 8pt numerator/denominator base as "r i" instead of "r_{i}" because the
+    # vertical offset (~1pt) is smaller than a 12pt subscript threshold.
+    for r in regions:
+        if r"\frac{" not in r.latex:
+            continue
+        rgs = sorted((glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id),
+                     key=lambda g: g.x)
+        pairs = []
+        for g in rgs:
+            if g.size >= 0.62 * body_for_ss or not (g.unicode or "").isalnum():
+                continue
+            prev_bases = [b for b in rgs
+                          if b is not g and 0.62 * body_for_ss <= b.size < 0.85 * body_for_ss
+                          and (b.unicode or "").isalpha()
+                          and -0.5 <= g.x - (b.x + b.width) <= 2.5
+                          and 0.5 <= b.y - g.y <= 3.0]
+            if prev_bases:
+                base = min(prev_bases, key=lambda b: abs(g.x - (b.x + b.width)))
+                pairs.append((base.unicode, g.unicode))
+        if pairs:
+            for bch, sch in pairs:
+                r.latex = re.sub(
+                    r"(?<![_^\\])\b" + re.escape(bch) + r"\s+" + re.escape(sch) + r"\b",
+                    f"{bch}_{{{sch}}}",
+                    r.latex,
+                    count=1,
+                )
 
     for i, r in enumerate(regions):
         r.id = i
