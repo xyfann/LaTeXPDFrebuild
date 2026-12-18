@@ -865,6 +865,17 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 # A wide formula with forced limits is display style even if
                 # the inline detector missed it.
                 r.style = "display"
+            # The modal glyph baseline can be a subscript row in a formula
+            # with many scripts (e.g. I_k = { (a_ij)_{1<=i,j<=n} | ... }).
+            # Prefer the modal baseline among full-size (non-script) glyphs.
+            if rgs0:
+                max_size = max(g.size for g in rgs0)
+                body_ys = [round(g.y, 2) for g in rgs0
+                           if g.size >= 0.85 * max_size]
+                if len(body_ys) >= 2:
+                    by, bn = Counter(body_ys).most_common(1)[0]
+                    if bn >= 2:
+                        r.reps_y = float(by)
 
     # Some Xy-pic diagrams are split by the line/inline detectors: e.g. the
     # square commutative diagram on Lecture 3 p4 has its top row in a display
