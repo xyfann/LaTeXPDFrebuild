@@ -307,9 +307,9 @@ def _region_from_equation(
             counts = Counter(round(float(g.y), 2) for g in rel)
             reps_y = max(counts, key=counts.get)
         else:
-            reps_y = float(rep.y) if rep is not None else 0.5 * (eq.bbox.y0 + eq.bbox.y1)
+            reps_y = _pick_rep_y(glyphs, 0.5 * (eq.bbox.y0 + eq.bbox.y1))
     else:
-        reps_y = float(rep.y) if rep is not None else 0.5 * (eq.bbox.y0 + eq.bbox.y1)
+        reps_y = _pick_rep_y(glyphs, 0.5 * (eq.bbox.y0 + eq.bbox.y1))
     reps_x = float(eq.bbox.x0)
     return Region(
         id=idx, page=page.page, style="inline" if style == Style.TEXT else "display",
@@ -394,6 +394,47 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
             b[2] = max(b[2], gx1); b[3] = max(b[3], gy1)
             used.add(g.id)
 
+    # Script limits often contain non-math-font tokens such as "=" and "0"/"1"
+    # in CMR8/LMRoman8 right next to a CMMI8/CMSY8 glyph (e.g. \sum_{i=0}^{n}).
+    # Extend each region along already-owned script glyphs on the exact same
+    # baseline until closure; requiring an existing script-baseline neighbour
+    # prevents accidentally absorbing prose digits or footnote numbers.
+    script_changed = True
+    while script_changed:
+        script_changed = False
+        for info in infos:
+            maxsize = info["maxsize"]
+            script_peers = [glyphs[gid] for gid in info["ids"]
+                            if gid in glyphs and glyphs[gid].size < 0.85 * maxsize]
+            if not script_peers:
+                continue
+            for g in page.glyphs:
+                if g.id in used or not g.unicode or not g.unicode.strip():
+                    continue
+                if g.size >= 0.85 * maxsize:
+                    continue
+                if unicodedata.combining(g.unicode[0]):
+                    continue
+                base_name = (g.font.base_name or "")
+                if not (is_math_family((g.font.family or "") + " " + base_name)
+                        or base_name.startswith(("CMR", "LMRoman"))):
+                    continue
+                gx0, gy0, gx1, gy1 = g.bbox.as_list()
+                hit = any(
+                    abs(g.y - s.y) <= 1.2
+                    and max(g.x - (s.x + s.width), s.x - (g.x + g.width)) <= 0.45 * maxsize
+                    for s in script_peers
+                )
+                if hit:
+                    info["ids"].add(g.id)
+                    info["added"].append(g.id)
+                    b = info["bbox"]
+                    b[0] = min(b[0], gx0); b[1] = min(b[1], gy0)
+                    b[2] = max(b[2], gx1); b[3] = max(b[3], gy1)
+                    used.add(g.id)
+                    script_peers.append(g)
+                    script_changed = True
+
     return infos
 
 
@@ -422,7 +463,80 @@ def _trim_lm_text_edges(gs: list[Any]) -> list[Any]:
     return gs
 
 
-def _split_on_lm_text_punctuation(gs: list[Any]) -> list[list[Any]]:
+def _pick_rep_y(glyphs: list[Any], fallback: float = 0.0) -> float:
+    """Pick the text baseline representative y for a region.
+
+    CMEX10 tall operators (\\sum, \\prod, \\bigcap, huge delimiters) have their
+    pdfminer y near the top of the glyph rather than the equation baseline, so
+    prefer non-CMEX, non-combining full-size glyphs when available.
+    """
+    if not glyphs:
+        return fallback
+    ordinary = [
+        g for g in glyphs
+        if not (g.font.base_name or "").startswith("CMEX")
+        and not (g.unicode and unicodedata.combining(g.unicode[0]))
+    ]
+    pool = ordinary if ordinary else glyphs
+    maxsize = max(g.size for g in pool)
+    full = [g for g in pool if g.size >= 0.85 * maxsize] or pool
+    from collections import Counter
+    counts = Counter(round(float(g.y), 2) for g in full)
+    best_count = max(counts.values())
+    tied_ys = {y for y, c in counts.items() if c == best_count}
+    cands = [g for g in full if round(float(g.y), 2) in tied_ys]
+    rep = max(cands, key=lambda g: (round(g.size, 2), g.width))
+    return float(rep.y)
+
+
+def _split_on_intervening_prose(
+    seg: list[Any],
+    all_glyphs: list[Any],
+    owned_ids: set[int],
+    body_size: float,
+) -> list[list[Any]]:
+    """Split an inline segment if unowned prose glyphs sit horizontally between parts."""
+    if len(seg) < 2:
+        return [seg] if seg else []
+    seg_sorted = sorted(seg, key=lambda g: g.x)
+    rep_y = _pick_rep_y(seg_sorted)
+    prose = [
+        g for g in all_glyphs
+        if g.id not in owned_ids
+        and g.unicode and g.unicode.strip()
+        and abs(g.y - rep_y) <= 0.45 * body_size
+        and g.size >= 0.8 * body_size
+    ]
+    if not prose:
+        return [seg_sorted]
+    out: list[list[Any]] = []
+    cur: list[Any] = [seg_sorted[0]]
+    cur_x1 = seg_sorted[0].x + seg_sorted[0].width
+    for g in seg_sorted[1:]:
+        gap = g.x - cur_x1
+        has_intervening = False
+        if gap > 0.6 * body_size:
+            has_intervening = any(
+                cur_x1 - 0.5 <= pg.x and (pg.x + pg.width) <= g.x + 0.5
+                for pg in prose
+            )
+        if has_intervening:
+            out.append(cur)
+            cur = [g]
+            cur_x1 = g.x + g.width
+        else:
+            cur.append(g)
+            cur_x1 = max(cur_x1, g.x + g.width)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _split_on_lm_text_punctuation(
+    gs: list[Any],
+    *,
+    multiline: bool = False,
+) -> list[list[Any]]:
     """Split an inline region at LMRoman text-font punctuation.
 
     Such a glyph is prose punctuation inside/around a formula (e.g. the
@@ -430,6 +544,28 @@ def _split_on_lm_text_punctuation(gs: list[Any]) -> list[list[Any]]:
     xdvipdfmx documents are CMR.  The punctuation glyph becomes ordinary text
     again; the remaining math pieces are parsed separately.
     """
+    if not gs:
+        return []
+    if multiline:
+        maxsize = max(g.size for g in gs)
+        big = [g for g in gs if g.size >= 0.85 * maxsize
+               and not (g.font.base_name or "").startswith("CMEX")]
+        baselines: list[float] = []
+        for g in sorted(big, key=lambda g: -g.y):
+            if not baselines or abs(g.y - baselines[-1]) > 0.6 * maxsize:
+                baselines.append(float(g.y))
+        if len(baselines) >= 2 and not any(
+            (g.font.base_name or "").startswith("CMEX") and g.height > 1.6 * maxsize
+            for g in gs
+        ):
+            rows: list[list[Any]] = [[] for _ in baselines]
+            for g in gs:
+                li = min(range(len(baselines)), key=lambda i: abs(g.y - baselines[i]))
+                rows[li].append(g)
+            multi_out: list[list[Any]] = []
+            for row in rows:
+                multi_out.extend(_split_on_lm_text_punctuation(row, multiline=False))
+            return multi_out
     out: list[list[Any]] = []
     cur: list[Any] = []
     for g in sorted(gs, key=lambda g: g.x):
@@ -551,6 +687,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # Expand inline regions with orphan script/accent glyphs.
     infos = _expand_inline_regions(page, inline_eqs, display_glyph_set)
     from pdfmath.geometry.bbox import BBox
+    body_est = body_size or _body_text_size(page.glyphs)
     for info in infos:
         eq = info["eq"]
         x0, y0, x1, y1 = info["bbox"]
@@ -563,7 +700,11 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         if ids & display_glyph_set:
             continue  # display takes precedence; never duplicate glyphs
         gs = [glyph_by_id[i] for i in eq.glyph_ids if i in glyph_by_id]
-        segments = _split_on_lm_text_punctuation(gs)
+        raw_segments = _split_on_lm_text_punctuation(gs)
+        segments: list[list[Any]] = []
+        for rseg in raw_segments:
+            segments.extend(_split_on_intervening_prose(
+                rseg, all_glyphs, ids | display_glyph_set, body_est))
         is_expanded = bool(info["added"])
         for seg in segments:
             seg_ids = {g.id for g in seg}
@@ -575,7 +716,6 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                   and r.bbox.cy >= bbox.y0 - 0.1 and r.bbox.cy <= bbox.y1 + 0.1]
             late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
                 page, seg, rs, Style.TEXT)
-            rep = max(seg, key=lambda g: (round(g.size, 2), g.width)) if seg else None
             regions.append(Region(
                 id=len(regions), page=page.page, style="inline",
                 bbox=tuple(bbox.as_list()), glyph_ids=list(seg_ids), latex=late,
@@ -584,7 +724,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 unknown_nodes=unknown,
                 source=("inline-expanded" if is_expanded else "inline")
                 if len(segments) == 1 else "inline-split",
-                reps_y=float(rep.y) if rep is not None else 0.5 * (bbox.y0 + bbox.y1),
+                reps_y=_pick_rep_y(seg, 0.5 * (bbox.y0 + bbox.y1)),
                 reps_x=float(bbox.x0),
             ))
 
@@ -634,16 +774,32 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # whole word; parsing single letters would turn them into math italics.
     # Sort by baseline first: sorting only by x interleaves glyphs from other
     # lines and can split a CM-roman word such as GL/Aut into several groups.
-    cmr_gs = sorted([g for g in orphan_gs
-                     if (g.font.base_name or "").startswith("CMR")],
-                    key=lambda g: (-g.y, g.x))
-    cmr_groups: list[list[Any]] = []
-    for g in cmr_gs:
-        if (cmr_groups and abs(g.y - cmr_groups[-1][-1].y) < 0.8
-                and g.x - (cmr_groups[-1][-1].x + cmr_groups[-1][-1].width) <= 1.8):
-            cmr_groups[-1].append(g)
+    # Cluster orphan CMR glyphs by baseline row first, then sort strictly left
+    # to right within each row so tiny sub-pixel y differences never put a
+    # rightmost glyph before a leftmost glyph (giving a negative gap <= 1.8).
+    cmr_raw = sorted([g for g in orphan_gs
+                      if (g.font.base_name or "").startswith("CMR")],
+                     key=lambda g: -g.y)
+    cmr_rows: list[list[Any]] = []
+    for g in cmr_raw:
+        if cmr_rows and abs(g.y - cmr_rows[-1][0].y) <= 0.8:
+            cmr_rows[-1].append(g)
         else:
-            cmr_groups.append([g])
+            cmr_rows.append([g])
+    cmr_groups: list[list[Any]] = []
+    for crow in cmr_rows:
+        crow.sort(key=lambda g: g.x)
+        cur_grp: list[Any] = []
+        for g in crow:
+            if (cur_grp
+                    and -1.0 <= g.x - (cur_grp[-1].x + cur_grp[-1].width) <= 1.8):
+                cur_grp.append(g)
+            else:
+                if cur_grp:
+                    cmr_groups.append(cur_grp)
+                cur_grp = [g]
+        if cur_grp:
+            cmr_groups.append(cur_grp)
     other_orphans = [g for g in orphan_gs
                      if not (g.font.base_name or "").startswith("CMR")]
 
@@ -685,7 +841,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         if not any((g.font.base_name or "").startswith("LMRoman") for g in gs):
             split_regions.append(r)
             continue
-        segs = _split_on_lm_text_punctuation(gs)
+        segs = _split_on_lm_text_punctuation(gs, multiline=(r.style == "display"))
         for seg in segs:
             bbox = BBox(min(g.x for g in seg), min(g.y for g in seg),
                         max(g.x + g.width for g in seg),
@@ -703,7 +859,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 latex=late, confidence=conf, structural_confidence=structural,
                 spacing_confidence=spacing, unresolved=unresolved,
                 unknown_nodes=unknown, source="lm-text-split",
-                reps_y=float(rep.y), reps_x=float(bbox.x0),
+                reps_y=_pick_rep_y(seg, float(rep.y)), reps_x=float(bbox.x0),
             ))
     regions = split_regions
 
@@ -789,8 +945,34 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     continue
                 ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
                 gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+                ub = BBox.union([g.bbox for g in gs])
+                # Never merge two full-size regions on different text lines
+                # unless a fraction/overline rule, a radical sign, or a
+                # script-only piece bridges them vertically.
+                if abs(a.reps_y - b.reps_y) > 0.55 * body_for_size:
+                    has_rule = any(
+                        ub.x0 - 1.0 <= ru.bbox.cx <= ub.x1 + 1.0
+                        and ub.y0 - 2.0 <= ru.bbox.cy <= ub.y1 + 2.0
+                        for ru in page.rules
+                    )
+                    has_rad = any(
+                        ("√" in (x.latex or "") or r"\surd" in (x.latex or ""))
+                        for x in (a, b)
+                    )
+                    a_gs = [glyph_by_id[x] for x in a.glyph_ids if x in glyph_by_id]
+                    b_gs = [glyph_by_id[x] for x in b.glyph_ids if x in glyph_by_id]
+                    has_small_only = (
+                        bool(a_gs) and bool(b_gs)
+                        and min(max(g.size for g in a_gs),
+                                max(g.size for g in b_gs)) < 0.85 * body_for_size
+                    )
+                    if not (has_rule or has_rad or has_small_only):
+                        continue
+                rs = [rule for rule in page.rules
+                      if ub.x0 - 0.1 <= rule.bbox.cx <= ub.x1 + 0.1
+                      and ub.y0 - 0.1 <= rule.bbox.cy <= ub.y1 + 0.1]
                 late, conf, structural, spacing, unresolved, unknown = _parse_and_build(
-                    page, gs, [], Style.TEXT)
+                    page, gs, rs, Style.TEXT)
                 if not late:
                     continue
                 b.glyph_ids = ids
@@ -800,9 +982,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 b.spacing_confidence = spacing
                 b.unresolved = unresolved
                 b.unknown_nodes = unknown
-                b.bbox = tuple(BBox.union([g.bbox for g in gs]).as_list())
+                b.bbox = tuple(ub.as_list())
                 b.source = "inline-overlap-merged"
-                b.reps_y = float(max(gs, key=lambda g: (round(g.size, 2), g.width)).y)
+                b.reps_y = _pick_rep_y(gs, b.reps_y)
                 b.reps_x = float(b.bbox[0])
                 del regions[i]
                 merged = True
@@ -1171,6 +1353,76 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
 
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
+
+    # Trim compound-word hyphens in text fonts (CMTI/CMR/LMRoman) at inline
+    # region edges when they abut an unowned prose letter (e.g. "$k$-linear").
+    owned_all = {gid for r in regions for gid in r.glyph_ids}
+    trimmed_regions: list[Region] = []
+    for r in regions:
+        if r.style != "inline" or len(r.glyph_ids) < 2:
+            trimmed_regions.append(r)
+            continue
+        rgs = sorted((glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id),
+                     key=lambda g: g.x)
+        popped = False
+        while len(rgs) >= 2:
+            last = rgs[-1]
+            base_name = (last.font.base_name or "")
+            if ((last.unicode or "") == "-"
+                    and base_name.startswith(("CMTI", "CMR", "LMRoman"))):
+                has_right_prose = any(
+                    g.id not in owned_all
+                    and (g.font.base_name or "").startswith(("CMTI", "CMR", "LMRoman"))
+                    and (g.unicode or "").isalpha()
+                    and abs(g.y - last.y) <= 0.3 * last.size
+                    and -0.5 <= g.x - (last.x + last.width) <= 0.45 * last.size
+                    for g in all_glyphs
+                )
+                if has_right_prose:
+                    owned_all.discard(last.id)
+                    rgs.pop()
+                    popped = True
+                    continue
+            break
+        while len(rgs) >= 2:
+            first = rgs[0]
+            base_name = (first.font.base_name or "")
+            if ((first.unicode or "") == "-"
+                    and base_name.startswith(("CMTI", "CMR", "LMRoman"))):
+                has_left_prose = any(
+                    g.id not in owned_all
+                    and (g.font.base_name or "").startswith(("CMTI", "CMR", "LMRoman"))
+                    and (g.unicode or "").isalpha()
+                    and abs(g.y - first.y) <= 0.3 * first.size
+                    and -0.5 <= first.x - (g.x + g.width) <= 0.45 * first.size
+                    for g in all_glyphs
+                )
+                if has_left_prose:
+                    owned_all.discard(first.id)
+                    rgs.pop(0)
+                    popped = True
+                    continue
+            break
+        if popped:
+            ub = BBox.union([g.bbox for g in rgs])
+            rs = [ru for ru in page.rules
+                  if ub.x0 - 0.1 <= ru.bbox.cx <= ub.x1 + 0.1
+                  and ub.y0 - 0.1 <= ru.bbox.cy <= ub.y1 + 0.1]
+            late, conf, st, sp, unres, unk = _parse_and_build(page, rgs, rs, Style.TEXT)
+            if late:
+                r.glyph_ids = [g.id for g in rgs]
+                r.bbox = tuple(ub.as_list())
+                r.latex = late
+                r.confidence = conf
+                r.structural_confidence = st
+                r.spacing_confidence = sp
+                r.unresolved = unres
+                r.unknown_nodes = unk
+                r.reps_y = _pick_rep_y(rgs, r.reps_y)
+                r.reps_x = float(ub.x0)
+        trimmed_regions.append(r)
+    regions = trimmed_regions
+
     for i, r in enumerate(regions):
         r.id = i
 

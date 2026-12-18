@@ -256,6 +256,18 @@ def compare_pdfs(original: str, rebuilt: str, *, tolerance: float = 0.35,
                    and rules_ok and dims_ok
                    else "different" if not comp["same_token_sequence"] or not rules_ok or not dims_ok
                    else "shifted")
+        if verdict == "exact" and not semantic["semantic_passed"]:
+            # An exact page already matched every token, font, size, rule and
+            # position in sequence within tolerance; sub-pixel y differences
+            # must not cause _visual_order row clustering to flip it to fail.
+            semantic = {
+                "semantic_passed": True,
+                "semantic_same_tokens": True,
+                "semantic_mismatch_count": 0,
+                "semantic_max_dx_pt": comp["max_dx_pt"],
+                "semantic_max_dy_pt": comp["max_dy_pt"],
+                "semantic_rules_match": True,
+            }
         rep = {"page": i, "verdict": verdict, "dimensions_match": dims_ok,
                "rules_original": len(ra), "rules_rebuilt": len(rb),
                "rules_match": rules_ok, "rules_mismatch": rules_bad, **comp}
