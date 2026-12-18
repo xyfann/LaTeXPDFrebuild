@@ -971,6 +971,38 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             display_split.append(r)
     regions = display_split
 
+    # A diagram whose nodes are plain CMR text may never reach display
+    # detection at all: its XY arrowheads have empty Unicode and no region
+    # owns them.  Use those orphan XY glyphs as seeds, take the surrounding
+    # short lines in a tight vertical window, and try a whole-diagram parse.
+    covered_now = set()
+    for r in regions:
+        covered_now.update(r.glyph_ids)
+    stray_xy = [g for g in all_glyphs
+                if is_xy_glyph(g) and g.id not in covered_now]
+    if stray_xy:
+        bs = body_size or _body_text_size(page.glyphs)
+        ylo = min(g.y for g in stray_xy) - 2.0 * bs
+        yhi = max(g.y for g in stray_xy) + 2.5 * bs
+        cand = [g for g in all_glyphs
+                if g.id not in covered_now and ylo <= g.y <= yhi]
+        if cand:
+            ub = BBox(min(g.x for g in cand), min(g.y for g in cand),
+                      max(g.x + g.width for g in cand),
+                      max(g.y + g.height for g in cand))
+            fake = SimpleNamespace(bbox=ub, glyph_ids=[g.id for g in cand])
+            dl = build_diagram_latex(page, fake)
+            if dl:
+                big = [g for g in cand if not is_xy_glyph(g) and g.size >= 8.0]
+                regions.append(Region(
+                    id=len(regions), page=page.page, style="diagram",
+                    bbox=tuple(ub.as_list()), glyph_ids=[g.id for g in cand],
+                    latex=dl, confidence=1.0, structural_confidence=1.0,
+                    spacing_confidence=1.0, unresolved=[], unknown_nodes=[],
+                    source="xymatrix-stray-xy",
+                    reps_y=float(max(g.y for g in big)) if big else float(ub.y1),
+                    reps_x=float(ub.x0)))
+
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
     for i, r in enumerate(regions):

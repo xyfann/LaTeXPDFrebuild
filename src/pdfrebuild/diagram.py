@@ -37,6 +37,30 @@ def _latex_for(glyphs, page) -> str:
         return ""
 
 
+def _text_latex_for(glyphs) -> Optional[str]:
+    """Reconstruct a plain CMR/LMRoman word/phrase node as \\text{...}."""
+    if not glyphs:
+        return None
+    ligatures = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl",
+                 "\ufb03": "ffi", "\ufb04": "ffl"}
+    out = ""
+    prev = None
+    for g in sorted(glyphs, key=lambda g: g.x):
+        base = (g.font.base_name or "")
+        if not base.startswith(("CMR", "LMRoman")):
+            return None
+        u = g.unicode or ""
+        if not u or not all(ch.isalpha() or ch.isspace() for ch in u):
+            return None
+        if prev is not None and g.x - (prev.x + prev.width) > 0.14 * max(g.size, prev.size):
+            out += " "
+        out += ligatures.get(u, u)
+        prev = g
+    if len(out.strip()) < 2 or " " not in out.strip():
+        return None
+    return r"\text{" + out.strip() + "}"
+
+
 def _group_by_baseline(glyphs, tol: float = 1.0):
     rows: list[list[Any]] = []
     for g in sorted(glyphs, key=lambda g: -g.y):
@@ -93,7 +117,7 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
         groups = _split_x(row, gap_threshold=0.75 * max_size)
         nodes_row = []
         for grp in groups:
-            late = _latex_for(grp, page)
+            late = _text_latex_for(grp) or _latex_for(grp, page)
             if not late:
                 return None
             x0 = min(g.x for g in grp); x1 = max(g.x + g.width for g in grp)
@@ -103,9 +127,20 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
     if len(node_rows) != 2:
         return None
     top, bot = node_rows
-    if len(top) != 2:
+    inverted = False
+    if len(top) == 1 and len(bot) == 2:
+        bot = sorted(bot, key=lambda n: n["x"])
+        nodes: list[dict[str, Any]] = [
+            {**top[0], "row": 0, "col": 1},
+            {**bot[0], "row": 1, "col": 0},
+            {**bot[1], "row": 1, "col": 2},
+        ]
+        nrows, ncols = 2, 3
+        square = False
+        inverted = True
+    elif len(top) != 2:
         return None
-    if len(bot) == 1:
+    elif len(bot) == 1:
         # triangle (two top nodes, one centred bottom node)
         if not (top[0]["x"] < bot[0]["x"] < top[1]["x"]):
             return None
@@ -163,6 +198,19 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
                 p_dst, p_src = p1, p0
             src = min(nodes, key=lambda n: (n["x"] - p_src[0]) ** 2 + (n["y"] - p_src[1]) ** 2)
             dst = min(nodes, key=lambda n: (n["x"] - p_dst[0]) ** 2 + (n["y"] - p_dst[1]) ** 2)
+        elif inverted:
+            bottom_y = max(n["y"] for n in nodes if n["row"] == 1)
+            top_y = max(n["y"] for n in nodes if n["row"] == 0)
+            if abs(r.bbox.cy - bottom_y) < abs(r.bbox.cy - top_y):
+                src = min(nodes, key=lambda n: abs(n["x"] - r.x0))
+                dst = min(nodes, key=lambda n: abs(n["x"] - r.x1))
+            else:
+                near_xy = min(xy, key=lambda g: (g.x - r.bbox.cx) ** 2
+                              + (g.y - r.bbox.cy) ** 2)
+                dst = min(nodes, key=lambda n: (n["x"] - near_xy.x) ** 2
+                          + (n["y"] - near_xy.y) ** 2)
+                src = min((n for n in nodes if n["row"] == 0),
+                          key=lambda n: (n["x"] - r.bbox.cx) ** 2 + (n["y"] - r.bbox.cy) ** 2)
         else:
             src = min(nodes, key=lambda n: abs(n["x"] - r.x0))
             dst = min(nodes, key=lambda n: abs(n["x"] - r.x1))
@@ -189,7 +237,7 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
             else:
                 labels.append([g])
         for grp in labels:
-            late = _latex_for(grp, page)
+            late = _text_latex_for(grp) or _latex_for(grp, page)
             if not late:
                 continue
             lx = sum(g.x + g.width / 2.0 for g in grp) / len(grp)
