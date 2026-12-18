@@ -103,17 +103,33 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
     if len(node_rows) != 2:
         return None
     top, bot = node_rows
-    if len(top) != 2 or len(bot) != 1:
+    if len(top) != 2:
         return None
-    if not (top[0]["x"] < bot[0]["x"] < top[1]["x"]):
+    if len(bot) == 1:
+        # triangle (two top nodes, one centred bottom node)
+        if not (top[0]["x"] < bot[0]["x"] < top[1]["x"]):
+            return None
+        nodes: list[dict[str, Any]] = [
+            {**top[0], "row": 0, "col": 0},
+            {**bot[0], "row": 1, "col": 1},
+            {**top[1], "row": 0, "col": 2},
+        ]
+        nrows, ncols = 2, 3
+        square = False
+    elif len(bot) == 2:
+        # 2x2 commutative square
+        top = sorted(top, key=lambda n: n["x"])
+        bot = sorted(bot, key=lambda n: n["x"])
+        nodes = [
+            {**top[0], "row": 0, "col": 0},
+            {**top[1], "row": 0, "col": 1},
+            {**bot[0], "row": 1, "col": 0},
+            {**bot[1], "row": 1, "col": 1},
+        ]
+        nrows, ncols = 2, 2
+        square = True
+    else:
         return None
-
-    nodes: list[dict[str, Any]] = [
-        {**top[0], "row": 0, "col": 0},
-        {**bot[0], "row": 1, "col": 1},
-        {**top[1], "row": 0, "col": 2},
-    ]
-    nrows, ncols = 2, 3
 
     # arrows from the rules
     arrows: list[dict[str, Any]] = []
@@ -122,8 +138,34 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
         if not (eq.bbox.x0 - 2 <= cx <= eq.bbox.x1 + 2 and
                 eq.bbox.y0 - 2 <= cy <= eq.bbox.y1 + 2):
             continue
-        src = min(nodes, key=lambda n: abs(n["x"] - r.x0))
-        dst = min(nodes, key=lambda n: abs(n["x"] - r.x1))
+        if square:
+            left, right = r.bbox.x0, r.bbox.x1
+            is_horizontal = r.bbox.width >= r.bbox.height
+            if is_horizontal:
+                p0 = (left, cy); p1 = (right, cy)
+            else:
+                p0 = (cx, r.bbox.y0); p1 = (cx, r.bbox.y1)
+            # Xy-pic's arrowhead glyph sits at the destination end.  Compare
+            # both endpoints to every Xy glyph to find which end is the head.
+            def _near_xy(pt):
+                if not xy:
+                    return float("inf")
+                return min((g.x - pt[0]) ** 2 + (g.y - pt[1]) ** 2 for g in xy)
+            d0, d1 = _near_xy(p0), _near_xy(p1)
+            if min(d0, d1) > 100.0:
+                # No nearby arrowhead (e.g. Xy draws this arrow without a
+                # separate tip glyph): default to right/down-or-up layout
+                # direction, i.e. the coordinate-increasing endpoint.
+                p_dst, p_src = (p1, p0) if p1[0] >= p0[0] and p1[1] >= p0[1] else (p1, p0)
+            elif d0 <= d1:
+                p_dst, p_src = p0, p1
+            else:
+                p_dst, p_src = p1, p0
+            src = min(nodes, key=lambda n: (n["x"] - p_src[0]) ** 2 + (n["y"] - p_src[1]) ** 2)
+            dst = min(nodes, key=lambda n: (n["x"] - p_dst[0]) ** 2 + (n["y"] - p_dst[1]) ** 2)
+        else:
+            src = min(nodes, key=lambda n: abs(n["x"] - r.x0))
+            dst = min(nodes, key=lambda n: abs(n["x"] - r.x1))
         if src is dst:
             continue
         dr = dst["row"] - src["row"]
@@ -157,6 +199,8 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
             if arrow["label"] is None:
                 arrow["label"] = late
                 arrow["side"] = "sup" if ly > arrow["midy"] else "sub"
+                if "u" in arrow["dir"] or "d" in arrow["dir"]:
+                    arrow["side"] = "sub" if arrow["side"] == "sup" else "sup"
 
     # emit
     cell = {(n["row"], n["col"]): n["latex"] for n in nodes}
@@ -170,7 +214,9 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
                 cmd += "_{%s}" % a["label"]
         cell[key] = cell.get(key, "") + " " + cmd
 
-    out_lines = [r"\xymatrix@C=25pt@R=25pt{"]
+    colsep = 25.0
+    rowsep = 25.0
+    out_lines = [r"\xymatrix@C=%.2fpt@R=%.2fpt{" % (colsep, rowsep)]
     for rr in range(nrows):
         parts = [cell.get((rr, cc), "") for cc in range(ncols)]
         line = " & ".join(parts)
@@ -179,4 +225,3 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
         out_lines.append("  " + line)
     out_lines.append("}")
     return "\n".join(out_lines)
-

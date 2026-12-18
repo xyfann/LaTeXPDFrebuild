@@ -858,6 +858,50 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 # the inline detector missed it.
                 r.style = "display"
 
+    # Some Xy-pic diagrams are split by the line/inline detectors: e.g. the
+    # square commutative diagram on Lecture 3 p4 has its top row in a display
+    # region and the bottom nodes as several inline regions.  Reunite all
+    # overlapping regions around the Xy glyphs and let the diagram builder
+    # reconstruct the whole grid.
+    from types import SimpleNamespace
+    from .diagram import is_xy_glyph, build_diagram_latex
+    for r in list(regions):
+        if r.style not in ("display", "inline") or "\\xymatrix" in r.latex:
+            continue
+        rgs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+        if not any(is_xy_glyph(g) for g in rgs):
+            continue
+        pad = 15.0
+        box = r.bbox
+        group = [r]
+        for o in regions:
+            if o is r or o.style != "inline":
+                continue
+            if (o.bbox[0] <= box[2] + pad and o.bbox[2] >= box[0] - pad
+                    and o.bbox[1] <= box[3] + pad and o.bbox[3] >= box[1] - pad):
+                group.append(o)
+        ids = sorted({i for o in group for i in o.glyph_ids})
+        gs = [glyph_by_id[i] for i in ids if i in glyph_by_id]
+        ub = BBox(min(o.bbox[0] for o in group), min(o.bbox[1] for o in group),
+                  max(o.bbox[2] for o in group), max(o.bbox[3] for o in group))
+        diagram_latex = build_diagram_latex(
+            page, SimpleNamespace(bbox=ub, glyph_ids=ids))
+        if not diagram_latex:
+            continue
+        r.glyph_ids = ids
+        r.bbox = tuple(ub.as_list())
+        r.latex = diagram_latex
+        r.style = "diagram"
+        r.source = "xymatrix-reconstruction"
+        r.confidence = r.structural_confidence = r.spacing_confidence = 1.0
+        r.unresolved = []
+        r.unknown_nodes = []
+        big = [g for g in gs if not is_xy_glyph(g) and g.size >= 8.0]
+        r.reps_y = float(max(g.y for g in big)) if big else float(ub.y1)
+        r.reps_x = float(ub.x0)
+        for o in group[1:]:
+            regions.remove(o)
+
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
     for i, r in enumerate(regions):
@@ -890,6 +934,17 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # region's vertical span.  A big operator's own baseline can be shifted
     # away from the line baseline, so its y must not be used to invent a row.
     for r in regions:
+        if r.style == "diagram":
+            # The diagram builder measures the baseline of its top row.  An
+            # xymatrix's high vertical extent must attach to that baseline,
+            # not to an unrelated text row that happens to lie inside its bbox.
+            near = [row for row in rows if abs(row.baseline - r.reps_y) <= 0.8]
+            if near:
+                target = min(near, key=lambda row: abs(row.baseline - r.reps_y))
+                target.items.append(r)
+            else:
+                rows.append(Row(baseline=float(r.reps_y), items=[r]))
+            continue
         inside = [row for row in rows
                   if r.bbox[1] - 0.01 <= row.baseline <= r.bbox[3] + 0.01]
         if inside:
