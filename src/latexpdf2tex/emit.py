@@ -151,6 +151,9 @@ def sanitize_math_unicode(latex: str) -> str:
     # spacing there; keeping that glue shifts the rest of the line (Lecture 2
     # page 4 region 15 is exactly 2.97mu = 1.98pt too wide).
     s = re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*(?=[,.;:!?)\]])", "", s)
+    # Composite labeled arrows: pdfmath leaves the pieces of
+    # \xrightarrow{\cong} as "-\to \sim =".  Recombine them.
+    s = re.sub(r"-\s*\\to\s*\\sim\s*=", r"\\xrightarrow{\\cong}", s)
     for ch, repl in (("\u0302", r"\hat{}"), ("\u0303", r"\tilde{}"),
                      ("\u0304", r"\bar{}"), ("\u0338", r"\not"),
                      ("\u221a", r"\surd")):
