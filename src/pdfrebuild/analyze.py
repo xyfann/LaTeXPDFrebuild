@@ -872,10 +872,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 max_size = max(g.size for g in rgs0)
                 body_ys = [round(g.y, 2) for g in rgs0
                            if g.size >= 0.85 * max_size]
-                if len(body_ys) >= 2:
-                    by, bn = Counter(body_ys).most_common(1)[0]
-                    if bn >= 2:
-                        r.reps_y = float(by)
+                if body_ys:
+                    by = Counter(body_ys).most_common(1)[0][0]
+                    r.reps_y = float(by)
 
     # Some Xy-pic diagrams are split by the line/inline detectors: e.g. the
     # square commutative diagram on Lecture 3 p4 has its top row in a display
