@@ -74,6 +74,17 @@ def normalise_lm_unicodes(page: PageExtract) -> None:
     """Make ``g.unicode`` follow ToUnicode for LMRoman Type0 glyphs in place."""
     for g in page.glyphs:
         base = (getattr(g.font, "base_name", "") or "")
+        if "stmary" in base.lower():
+            # stmaryrd's llbracket/rrbracket are encoded as J/K in the TeX
+            # font encoding; their ToUnicode values are ordinary letters.
+            sym = {0x4A: "\u27e6", 0x4B: "\u27e7"}.get(getattr(g, "char_code", -1))
+            if sym and g.unicode != sym:
+                r = g.resolved
+                try:
+                    g._resolved = replace(r, symbol=replace(r.symbol, unicode=sym))
+                except Exception:
+                    pass
+            continue
         if not base.startswith("LMRoman") or not g.unicode_from_pdf:
             continue
         if g.unicode == g.unicode_from_pdf:
@@ -355,7 +366,7 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
                 if gy1 < by0 - 1.5 or gy0 > by1 + 1.5:
                     continue
                 score = abs((gx0 + gx1) / 2 - max(bx0, min((gx0 + gx1) / 2, bx1)))
-            elif (is_math_family(g.font.family)
+            elif (is_math_family((g.font.family or "") + " " + (g.font.base_name or ""))
                   and (g.size < 0.9 * maxsize
                        or (g.unicode in ".,;:"
                            and not (gy1 < by0 - 1.5 or gy0 > by1 + 1.5)))):
@@ -610,7 +621,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         # renders with the same glyph as in the original.  In an xdvipdfmx /
         # Latin-Modern document text is LMRoman, so a CM operator left outside
         # a region would come back in the wrong font; recover it as math too.
-        if is_math_family(g.font.family) or (
+        if is_math_family((g.font.family or "") + " " + (g.font.base_name or "")) or (
                 has_lm_text
                 and not (g.font.base_name or "").startswith("LMRoman")
                 and (g.unicode in MATH_CM_OPERATORS
@@ -1139,7 +1150,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         covered.update(r.glyph_ids)
 
     # flag leftover math-font glyphs: they are a coverage defect, not prose
-    leftover_math = [g for g in all_glyphs if g.id not in covered and is_math_family(g.font.family)]
+    leftover_math = [g for g in all_glyphs if g.id not in covered and is_math_family((g.font.family or "") + " " + (g.font.base_name or ""))]
     for g in leftover_math:
         warnings.append(
             f"uncovered math-font glyph {g.id} U+{ord(g.unicode[0]) if g.unicode else 0:04X} "

@@ -185,6 +185,7 @@ def sanitize_math_unicode(latex: str) -> str:
                      ("\u0304", r"\bar{}"), ("\u0338", r"\not"),
                      ("\u221a", r"\surd")):
         s = s.replace(ch, repl)
+    s = s.replace("\u27e6", r"\llbracket ").replace("\u27e7", r"\rrbracket ")
     return s
 
 
@@ -388,6 +389,10 @@ def render_document_latex(analyses: list[PageAnalysis], metrics: LayoutMetrics,
     lines.append("% This is a layout-faithful reconstruction, not the original source.")
     lines.append(r"\documentclass[12pt]{article}")
     lines.append(r"\usepackage{amsmath,amssymb}")
+    if any(("\\llbracket" in r.latex or "\\rrbracket" in r.latex
+            or "\u27e6" in r.latex or "\u27e7" in r.latex)
+           for a in analyses for r in a.regions):
+        lines.append(r"\usepackage{stmaryrd}")
     if any(r.style == "diagram" for a in analyses for r in a.regions):
         lines.append(r"\usepackage[all,cmtip]{xy}")
     # During calibration use a taller probe page so a high box cannot push its
