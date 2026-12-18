@@ -848,6 +848,14 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     for r in regions:
         if r.style != "inline":
             continue
+        rgs0 = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+        if any(g.unicode and unicodedata.combining(g.unicode[0]) for g in rgs0):
+            # The widest glyph of a \bar{x} group may be the accent; do not
+            # use its raised y as the region baseline.
+            bases = [g for g in rgs0
+                     if not (g.unicode and unicodedata.combining(g.unicode[0]))]
+            if bases:
+                r.reps_y = float(max(bases, key=lambda g: g.width).y)
         ys = [round(glyph_by_id[i].y, 2) for i in r.glyph_ids if i in glyph_by_id]
         if len(ys) >= 20:
             y, n = Counter(ys).most_common(1)[0]
@@ -881,9 +889,17 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     and o.bbox[1] <= box[3] + pad and o.bbox[3] >= box[1] - pad):
                 group.append(o)
         ids = sorted({i for o in group for i in o.glyph_ids})
-        gs = [glyph_by_id[i] for i in ids if i in glyph_by_id]
         ub = BBox(min(o.bbox[0] for o in group), min(o.bbox[1] for o in group),
                   max(o.bbox[2] for o in group), max(o.bbox[3] for o in group))
+        # Some Xy arrowheads were never claimed by a region; pick up any Xy
+        # glyph physically inside the reunited diagram bbox.
+        extras = {g.id for g in page.glyphs
+                  if is_xy_glyph(g) and g.id not in ids
+                  and ub.x0 - 2 <= g.x <= ub.x1 + 2
+                  and ub.y0 - 2 <= g.y <= ub.y1 + 2}
+        if extras:
+            ids = sorted(set(ids) | extras)
+        gs = [glyph_by_id[i] for i in ids if i in glyph_by_id]
         diagram_latex = build_diagram_latex(
             page, SimpleNamespace(bbox=ub, glyph_ids=ids))
         if not diagram_latex:
