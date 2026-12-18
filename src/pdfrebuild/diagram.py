@@ -268,9 +268,18 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
             arrow = min(arrows, key=lambda a: (a["midx"] - lx) ** 2 + (a["midy"] - ly) ** 2)
             if arrow["label"] is None:
                 arrow["label"] = late
-                arrow["side"] = "sup" if ly > arrow["midy"] else "sub"
-                if square and ("u" in arrow["dir"] or "d" in arrow["dir"]):
-                    arrow["side"] = "sub" if arrow["side"] == "sup" else "sup"
+                # Xy-pic's ^/_ select the left/right side of the *directed*
+                # arrow, not absolute above/below.  Use the cross product of
+                # the arrow vector with the label offset from its midpoint.
+                sx, sy = arrow["src"]["x"], arrow["src"]["y"]
+                tx, ty = arrow["dst"]["x"], arrow["dst"]["y"]
+                vx, vy = tx - sx, ty - sy
+                wx, wy = lx - (sx + tx) / 2.0, ly - (sy + ty) / 2.0
+                cross = vx * wy - vy * wx
+                if abs(cross) > 0.5:
+                    arrow["side"] = "sup" if cross > 0 else "sub"
+                else:
+                    arrow["side"] = "sup" if ly > arrow["midy"] else "sub"
 
     # emit
     cell = {(n["row"], n["col"]): n["latex"] for n in nodes}

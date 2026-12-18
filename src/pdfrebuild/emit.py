@@ -172,8 +172,15 @@ def sanitize_math_unicode(latex: str) -> str:
     # The same composite glyph is split when used as a relation: "\sim =".
     s = re.sub(r"\\sim\s*=", r"\\cong", s)
     # \notin is drawn as a slash over the \in glyph.  pdfmath leaves the two
-    # glyphs as the sequence "\in /"; restore the negated relation.
-    s = re.sub(r"\\in\s*/\s*", r"\\notin\\mkern-6.1mu ", s)
+    # glyphs as the sequence "\in /"; restore the negated relation.  Only
+    # compensate the measured relation-to-next-token gap when something
+    # actually follows; a trailing "/" is just the symbol itself.
+    _before_notin = s
+    s = re.sub(
+        r"\\in\s*/\s*",
+        lambda m: (r"\notin\mkern-6.1mu "
+                   if _before_notin[m.end():].strip() else r"\notin"),
+        _before_notin)
     for ch, repl in (("\u0302", r"\hat{}"), ("\u0303", r"\tilde{}"),
                      ("\u0304", r"\bar{}"), ("\u0338", r"\not"),
                      ("\u221a", r"\surd")):
