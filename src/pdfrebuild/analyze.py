@@ -1113,18 +1113,48 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # expression such as "(0-bar)", so inline detection never makes a region
     # for them.  Fold an unowned combining mark with the body glyph it sits
     # on into a small inline math region instead of emitting an empty \bar{}.
+    owner_by_gid: dict[int, Region] = {}
+    for rr in regions:
+        for gid in rr.glyph_ids:
+            owner_by_gid[gid] = rr
     for acc in all_glyphs:
         if acc.id in owned or not acc.unicode or not unicodedata.combining(acc.unicode[0]):
             continue
         acx = acc.x + acc.width / 2.0
         bases = [g for g in all_glyphs
-                 if g.id not in owned and g.unicode
+                 if g.unicode
                  and not unicodedata.combining(g.unicode[0])
                  and abs((g.x + g.width / 2.0) - acx) <= 0.35 * acc.size
                  and 0.0 < acc.y - g.y <= 0.6 * acc.size]
         if not bases:
             continue
         base = min(bases, key=lambda g: abs((g.x + g.width / 2.0) - acx))
+        owner = owner_by_gid.get(base.id)
+        if owner is not None:
+            if owner.style == "diagram":
+                continue
+            pack = sorted([glyph_by_id[i] for i in owner.glyph_ids] + [acc],
+                          key=lambda g: g.x)
+            ub = BBox.union([g.bbox for g in pack])
+            rs = [ru for ru in page.rules
+                  if ub.x0 - 2 <= ru.bbox.cx <= ub.x1 + 2
+                  and ub.y0 - 2 <= ru.bbox.cy <= ub.y1 + 2]
+            style = Style.DISPLAY if owner.style == "display" else Style.TEXT
+            late, conf, st, sp, unres, unk = _parse_and_build(page, pack, rs, style)
+            if not late or "\\bar{}" in late or "\\hat{}" in late or "\\tilde{}" in late:
+                continue
+            owner.glyph_ids = [g.id for g in pack]
+            owner.bbox = tuple(ub.as_list())
+            owner.latex = late
+            owner.confidence = conf
+            owner.structural_confidence = st
+            owner.spacing_confidence = sp
+            owner.unresolved = unres
+            owner.unknown_nodes = unk
+            owned.update(g.id for g in pack)
+            for g in pack:
+                owner_by_gid[g.id] = owner
+            continue
         pack = sorted([base, acc], key=lambda g: g.x)
         late, conf, st, sp, unres, unk = _parse_and_build(
             page, pack, [], Style.TEXT)
