@@ -129,13 +129,21 @@ def normalise_math_latex(latex: str) -> str:
     the real math glue instead.  (Verified empirically on the test lecture;
     any damage would show up in the roundtrip report.)
     """
+    def _drop_mskip(m):
+        before = latex[:m.start()].rstrip()
+        # A space immediately after a quotient slash is not reconstructed by
+        # TeX's atom spacing (e.g. G/\ker(f) needs the measured 3mu); keep it.
+        if before.endswith("/"):
+            return m.group(0)
+        return ""
+
     s = sanitize_math_unicode(
-        re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*", "", latex))
+        re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*", _drop_mskip, latex))
     # pdfmath wraps a parenthesised base in braces before its superscript,
     # e.g. "{{(a^{-1})}}^{-1}".  TeX then measures the whole group (whose
     # height includes the inner superscript) instead of the ")" noad, which
     # raises the outer superscript by ~2 pt.  Drop that redundant grouping.
-    s = re.sub(r"\{\s*\(((?:[^{}]|\{[^{}]*\})*)\)\s*\}\s*\^", r"(\1)^", s)
+    s = re.sub(r"\{\s*\(((?:[^{}]|\{[^{}]*\})*)\)\s*\}\s*([_^])", r"(\1)\2", s)
     return s
 
 
