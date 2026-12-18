@@ -122,7 +122,8 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
                 return None
             x0 = min(g.x for g in grp); x1 = max(g.x + g.width for g in grp)
             nodes_row.append({"glyphs": grp, "x": (x0 + x1) / 2.0,
-                              "y": max(g.y for g in grp), "latex": late})
+                              "y": max(g.y for g in grp), "latex": late,
+                              "x0": x0, "x1": x1})
         node_rows.append(nodes_row)
     if len(node_rows) != 2:
         return None
@@ -230,15 +231,36 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
     # labels: group the remaining small glyphs spatially
     if small_glyphs:
         labels: list[list[Any]] = []
-        for g in sorted(small_glyphs, key=lambda g: g.x):
-            if (labels and g.x - max(h.x + h.width for h in labels[-1]) <= 0.8 * max_size
-                    and abs(g.y - labels[-1][0].y) <= 0.9 * max_size):
-                labels[-1].append(g)
-            else:
-                labels.append([g])
+        # Group by baseline *first*: a top-arrow label and a bottom-arrow
+        # label can share the same x but are different rows.  Sorting only by
+        # x split sigma from its combining bar into two labels.
+        for srow in _group_by_baseline(small_glyphs, tol=0.9 * max_size):
+            for g in sorted(srow, key=lambda g: g.x):
+                if (labels and abs(g.y - labels[-1][0].y) <= 0.9 * max_size
+                        and g.x - max(h.x + h.width for h in labels[-1])
+                        <= 0.8 * max_size):
+                    labels[-1].append(g)
+                else:
+                    labels.append([g])
         for grp in labels:
             late = _text_latex_for(grp) or _latex_for(grp, page)
             if not late:
+                continue
+            gx0 = min(g.x for g in grp); gx1 = max(g.x + g.width for g in grp)
+            gy0 = min(g.y for g in grp); gy1 = max(g.y + g.height for g in grp)
+            # A small script glyph immediately touching a node (e.g. the
+            # prime in R') belongs to that node, not to an arrow label.
+            attached = False
+            for n in nodes:
+                nx0, nx1 = n.get("x0", n["x"]), n.get("x1", n["x"])
+                ng = n["glyphs"]
+                ny0 = min(g.y for g in ng); ny1 = max(g.y + g.height for g in ng)
+                if (max(0.0, gx0 - nx1, nx0 - gx1) <= 0.35 * max_size
+                        and max(0.0, gy0 - ny1, ny0 - gy1) <= 0.35 * max_size):
+                    n["latex"] += ("^{%s}" if gy1 > n["y"] else "_{%s}") % late
+                    attached = True
+                    break
+            if attached:
                 continue
             lx = sum(g.x + g.width / 2.0 for g in grp) / len(grp)
             ly = max(g.y for g in grp)

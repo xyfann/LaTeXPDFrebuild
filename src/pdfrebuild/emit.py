@@ -423,10 +423,15 @@ def render_document_latex(analyses: list[PageAnalysis], metrics: LayoutMetrics,
             diagram = next((it for it in row.items
                             if isinstance(it, Region) and it.style == "diagram"), None)
             if diagram is not None and len(row.items) == 1:
-                # A centred display diagram: let the same TeX centring that
-                # the original used place the Xy-pic box.
-                piece = (r"\noindent \hbox to\linewidth{\hss$" +
-                         diagram.latex.strip() + r"$\hss}")
+                # Place the diagram at its measured left edge rather than at
+                # the line centre: original displays are not necessarily
+                # centred in the text column (e.g. an equation with an
+                # explicit indent/overlap).
+                # Xy-pic adds a small left margin to its matrix box; the
+                # measured glyph bbox starts ~3pt inside it.
+                ind = diagram.bbox[0] - m.left - 3.0
+                piece = (r"\noindent \hspace*{%.3fpt}$" % ind +
+                         diagram.latex.strip() + "$")
                 if i > 0:
                     extra = fit.gap_extra[pi][i]
                     if abs(extra) > 0.005:

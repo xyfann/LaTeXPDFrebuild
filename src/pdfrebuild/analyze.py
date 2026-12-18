@@ -1013,6 +1013,77 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     reps_y=float(max(g.y for g in big)) if big else float(ub.y1),
                     reps_x=float(ub.x0)))
 
+    # Existing diagrams can miss unowned glyphs that lie geometrically inside
+    # their bbox (e.g. the "Im" of "Im(sigma)" in Lecture 5's square diagram).
+    # Those glyphs otherwise fall back to the prose path and make the
+    # xymatrix too narrow, shifting every node.
+    owned = set()
+    for r in regions:
+        owned.update(r.glyph_ids)
+    for r in list(regions):
+        if r.style != "diagram":
+            continue
+        inside = [g for g in all_glyphs
+                  if g.id not in owned
+                  and r.bbox[0] - 0.5 <= g.x <= r.bbox[2] + 0.5
+                  and r.bbox[1] - 0.5 <= g.y <= r.bbox[3] + 0.5]
+        if not inside:
+            continue
+        ids = sorted(set(r.glyph_ids) | {g.id for g in inside})
+        gs = [glyph_by_id[i] for i in ids if i in glyph_by_id]
+        ub = BBox.union([g.bbox for g in gs])
+        dl = build_diagram_latex(
+            page, SimpleNamespace(bbox=ub, glyph_ids=ids))
+        if not dl:
+            continue
+        r.glyph_ids = ids
+        r.bbox = tuple(ub.as_list())
+        r.latex = dl
+        r.source = "xymatrix-reconstruction"
+        owned.update(g.id for g in inside)
+
+    # A region can begin with a script-size glyph whose body-size base was
+    # split off into prose, e.g. "n(k)" from "M_n(k)".  If a body-size letter
+    # abuts the left edge of such a region, pull it back in and reparse.
+    for r in list(regions):
+        if r.style != "inline":
+            continue
+        rgs = sorted((glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id),
+                     key=lambda g: g.x)
+        if not rgs:
+            continue
+        top_size = max(g.size for g in rgs)
+        first = rgs[0]
+        if first.size >= 0.85 * top_size:
+            continue
+        added: list[Any] = []
+        right_edge = first.x
+        for g in sorted((g for g in all_glyphs if g.id not in owned
+                         and (g.unicode or "").isalpha()),
+                        key=lambda g: -g.x):
+            if g.size < 0.85 * top_size or abs(g.y - first.y) > 3.0:
+                continue
+            gap = right_edge - (g.x + g.width)
+            if -0.2 <= gap <= 2.5:
+                added.append(g)
+                right_edge = g.x
+        if not added:
+            continue
+        ids = sorted(set(r.glyph_ids) | {g.id for g in added})
+        gs = sorted((glyph_by_id[i] for i in ids if i in glyph_by_id),
+                    key=lambda g: g.x)
+        ub = BBox.union([g.bbox for g in gs])
+        style = Style.DISPLAY if r.style == "display" else Style.TEXT
+        late, conf, st, sp, unres, unk = _parse_and_build(page, gs, [], style)
+        if not late:
+            continue
+        r.glyph_ids = ids
+        r.bbox = tuple(ub.as_list())
+        r.latex = late
+        r.reps_y = float(max(g.y for g in gs
+                             if g.size >= 0.85 * top_size))
+        owned.update(g.id for g in added)
+
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
     for i, r in enumerate(regions):
