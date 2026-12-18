@@ -159,6 +159,13 @@ def sanitize_math_unicode(latex: str) -> str:
     # spacing there; keeping that glue shifts the rest of the line (Lecture 2
     # page 4 region 15 is exactly 2.97mu = 1.98pt too wide).
     s = re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*(?=[,.;:!?)\]])", "", s)
+    # After punctuation TeX already inserts \thinmuskip.  pdfmath's measured
+    # \mskip includes that automatic 3mu; subtract it so keeping the measured
+    # value does not double count the comma-to-word gap.
+    def _after_punct(m):
+        v = float(m.group(2)) - 3.0
+        return m.group(1) if v <= 0.05 else "%s \\mskip %.3fmu" % (m.group(1), v)
+    s = re.sub(r"([,;:])\s*\\mskip\s+(-?[0-9.]+)\s*mu", _after_punct, s)
     # Composite labeled arrows: pdfmath leaves the pieces of
     # \xrightarrow{\cong} as "-\to \sim =".  Recombine them.
     s = re.sub(r"-\s*\\to\s*\\sim\s*=", r"\\xrightarrow{\\cong}", s)
