@@ -65,6 +65,33 @@ def _compare_tokens(a: list[Token], b: list[Token], tolerance: float) -> dict[st
         same_identity = True
     else:
         same_identity = False
+        # PDF content-stream order is not visually meaningful for a diagram's
+        # labels: TeX may write the label before/after the arrowhead while the
+        # glyphs sit at identical positions.  Try a position-sorted pairing
+        # before declaring missing/extra glyphs.
+        if len(a) == len(b):
+            sa_sorted = sorted(a, key=lambda t: (-round(t.y, 2), round(t.x, 2), t.text, t.font))
+            sb_sorted = sorted(b, key=lambda t: (-round(t.y, 2), round(t.x, 2), t.text, t.font))
+            if all(x.key() == y.key() for x, y in zip(sa_sorted, sb_sorted)):
+                a, b = sa_sorted, sb_sorted
+                same_identity = True
+                for i, (x, y) in enumerate(zip(a, b)):
+                    dx = abs(x.x - y.x); dy = abs(x.y - y.y)
+                    max_dx = max(max_dx, dx); max_dy = max(max_dy, dy)
+                    matched += 1
+                    if dx > tolerance or dy > tolerance:
+                        if len(mismatches) < 5000:
+                            mismatches.append({
+                                "index": i, "kind": "shift", "original": x.describe(),
+                                "rebuilt": y.describe(),
+                                "dx_pt": round(dx, 4), "dy_pt": round(dy, 4)})
+                return {
+                    "same_token_sequence": True, "matched_glyphs": matched,
+                    "original_glyphs": len(a), "rebuilt_glyphs": len(b),
+                    "max_dx_pt": round(max_dx, 4), "max_dy_pt": round(max_dy, 4),
+                    "max_offset_pt": round(max(max_dx, max_dy), 4),
+                    "mismatch_count": len(mismatches), "mismatches": mismatches,
+                }
         sa = [t.key() for t in a]
         sb = [t.key() for t in b]
         sm = difflib.SequenceMatcher(a=sa, b=sb, autojunk=False)

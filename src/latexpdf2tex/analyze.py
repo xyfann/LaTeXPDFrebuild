@@ -918,6 +918,59 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         for o in group[1:]:
             regions.remove(o)
 
+    # A displayed two-line text condition is not a matrix: pdfmath wraps it in
+    # \begin{matrix} with comma-aligned "&" columns.  Split such top-level
+    # matrix glyph sets by baseline into independent display lines; the
+    # existing layout calibration then pins each line's own x0/baseline.
+    display_split: list[Region] = []
+    for r in regions:
+        if (r.style == "display" and r.latex.lstrip().startswith(r"\begin{matrix}")
+                and "\\mathrm{if}" in r.latex and "\\mathrm{then}" in r.latex):
+            gs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+            if not gs:
+                continue
+            maxsize = max(g.size for g in gs)
+            big = [g for g in gs if g.size >= 0.85 * maxsize]
+            baselines: list[float] = []
+            for g in sorted(big, key=lambda g: -g.y):
+                if not baselines or abs(g.y - baselines[-1]) > 1.0:
+                    baselines.append(float(g.y))
+            if len(baselines) < 2:
+                display_split.append(r)
+                continue
+            line_gs: list[list[Any]] = [[] for _ in baselines]
+            for g in gs:
+                li = min(range(len(baselines)), key=lambda i: abs(g.y - baselines[i]))
+                line_gs[li].append(g)
+            made = []
+            for li, lg in enumerate(line_gs):
+                if len(lg) < 2:
+                    continue
+                b = BBox(min(g.x for g in lg), min(g.y for g in lg),
+                         max(g.x + g.width for g in lg),
+                         max(g.y + g.height for g in lg))
+                rs = [ru for ru in page.rules
+                      if b.x0 - 0.1 <= ru.bbox.cx <= b.x1 + 0.1
+                      and b.y0 - 0.1 <= ru.bbox.cy <= b.y1 + 0.1]
+                late, conf, st, sp, unres, unk = _parse_and_build(
+                    page, sorted(lg, key=lambda g: g.x), rs, Style.DISPLAY)
+                if not late or "\\begin{matrix}" in late:
+                    continue
+                made.append(Region(
+                    id=len(display_split), page=page.page, style="display",
+                    bbox=tuple(b.as_list()), glyph_ids=[g.id for g in lg],
+                    latex=late, confidence=conf, structural_confidence=st,
+                    spacing_confidence=sp, unresolved=unres, unknown_nodes=unk,
+                    source="display-lines-split", reps_y=baselines[li],
+                    reps_x=float(b.x0)))
+            if len(made) == len(baselines):
+                display_split.extend(made)
+            else:
+                display_split.append(r)
+        else:
+            display_split.append(r)
+    regions = display_split
+
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
     for i, r in enumerate(regions):
