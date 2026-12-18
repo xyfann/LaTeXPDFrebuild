@@ -857,9 +857,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             if bases:
                 r.reps_y = float(max(bases, key=lambda g: g.width).y)
         ys = [round(glyph_by_id[i].y, 2) for i in r.glyph_ids if i in glyph_by_id]
-        if len(ys) >= 20:
+        if len(ys) >= 3:
             y, n = Counter(ys).most_common(1)[0]
-            if n >= 2:
+            if (len(ys) >= 20 and n >= 2) or (n >= 3 and n >= 0.5 * len(ys)):
                 r.reps_y = float(y)
             if len(ys) >= 20 and "\\limits" in r.latex:
                 # A wide formula with forced limits is display style even if
