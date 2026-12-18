@@ -102,7 +102,19 @@ def _semantic_page(ta: list[Token], tb: list[Token], ra: list, rb: list) -> dict
             if dx > 3.0 or dy > 2.0:
                 mism += 1
     else:
-        mism = max(len(ka), len(kb))
+        # Do not collapse a one-token difference into a whole-page mismatch
+        # count.  Align by semantic key and count the actual unmatched/extra
+        # groups (plus any matched token whose geometry is out of tolerance).
+        sm = difflib.SequenceMatcher(a=ka, b=kb, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for i, j in zip(range(i1, i2), range(j1, j2)):
+                    dx = abs(sa[i].x - sb[j].x); dy = abs(sa[i].y - sb[j].y)
+                    max_dx = max(max_dx, dx); max_dy = max(max_dy, dy)
+                    if dx > 3.0 or dy > 2.0:
+                        mism += 1
+            else:
+                mism += max(i2 - i1, j2 - j1)
     rules_ok, _ = _rules_equal(ra, rb, tol=3.0)
     ok = same and mism == 0 and rules_ok
     return {"semantic_passed": ok, "semantic_same_tokens": same,
