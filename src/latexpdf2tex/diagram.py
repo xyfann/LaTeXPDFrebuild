@@ -199,7 +199,7 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
             if arrow["label"] is None:
                 arrow["label"] = late
                 arrow["side"] = "sup" if ly > arrow["midy"] else "sub"
-                if "u" in arrow["dir"] or "d" in arrow["dir"]:
+                if square and ("u" in arrow["dir"] or "d" in arrow["dir"]):
                     arrow["side"] = "sub" if arrow["side"] == "sup" else "sup"
 
     # emit
