@@ -1,4 +1,4 @@
-# latexpdf2tex architecture
+# pdfrebuild architecture
 
 The target pipeline is a layered inverse of the deterministic
 LaTeX/TeX → PDF process.  We do not try to recover the original source; we
@@ -30,7 +30,7 @@ Implemented:
   final semantic emitter);
 - L5 compile/glyph compare verifier (default tolerance 1.75 TeX pt);
 - Markdown emitter from the same row/region model;
-- a stage-1 provenance IR (`*.ir.json`, schema `latexpdf2tex.ir/1`) recording
+- a stage-1 provenance IR (`*.ir.json`, schema `pdfrebuild.ir/1`) recording
   glyph ownership: every glyph id belongs to a text row, a math region, or is
   explicitly unowned.
 
@@ -44,7 +44,7 @@ Not yet implemented:
 
 ## Stage-1 IR invariants
 
-`build_ir` in `src/latexpdf2tex/ir.py` produces one owner per glyph id:
+`build_ir` in `src/pdfrebuild/ir.py` produces one owner per glyph id:
 
 ```
 owner[glyph_id] = {"kind": "math", "region": region_id}

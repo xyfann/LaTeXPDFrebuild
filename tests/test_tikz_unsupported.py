@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from latexpdf2tex.document import convert_pdf
+from pdfrebuild.document import convert_pdf
 
 TIKZ_TEX = r"""
 \documentclass[12pt]{article}

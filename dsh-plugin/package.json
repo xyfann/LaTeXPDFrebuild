@@ -1,9 +1,9 @@
 {
-  "name": "@local/latexpdf2tex",
-  "version": "0.1.23",
+  "name": "@local/pdfrebuild",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "DSH tools for the latexpdf2tex converter (LaTeX-generated PDFs only)",
+  "description": "DSH tools for the pdfrebuild converter (LaTeX-generated PDFs only)",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

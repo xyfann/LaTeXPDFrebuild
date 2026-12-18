@@ -1,19 +1,19 @@
 ---
-name: latexpdf2tex
-description: 用本地 latexpdf2tex 包把“LaTeX 生成的 born-digital PDF”逆向还原为 LaTeX / Markdown / 报告，并做逐字形 roundtrip 验证。只适用于 LaTeX 引擎生成的 PDF，不适用于扫描件或任意 PDF。
-whenToUse: 当用户要求把 PDF 还原为 LaTeX/TeX 源码、PDF 反编译、从 LaTeX 生成的讲义/论文恢复数学公式与结构、或验证 LaTeX→PDF 的等价重建时，先调用 latexpdf2tex；不要先用 OCR/视觉模型或 pdftotext 猜公式。
+name: pdfrebuild
+description: 用本地 pdfrebuild 包把“LaTeX 生成的 born-digital PDF”逆向还原为 LaTeX / Markdown / 报告，并做逐字形 roundtrip 验证。只适用于 LaTeX 引擎生成的 PDF，不适用于扫描件或任意 PDF。
+whenToUse: 当用户要求把 PDF 还原为 LaTeX/TeX 源码、PDF 反编译、从 LaTeX 生成的讲义/论文恢复数学公式与结构、或验证 LaTeX→PDF 的等价重建时，先调用 pdfrebuild；不要先用 OCR/视觉模型或 pdftotext 猜公式。
 user-invocable: true
 ---
 
-# latexpdf2tex：LaTeX 生成 PDF 的确定性逆向
+# pdfrebuild：LaTeX 生成 PDF 的确定性逆向
 
 包已用 editable install 装在当前 Python 环境；任意目录可用
-`python -m latexpdf2tex`（本机 `Scripts` 目录不在 PATH，故优先用 `-m`）。
+`python -m pdfrebuild`（本机 `Scripts` 目录不在 PATH，故优先用 `-m`）。
 
 ## 先检查范围
 
 ```powershell
-python -m latexpdf2tex inspect "<pdf>"
+python -m pdfrebuild inspect "<pdf>"
 ```
 
 只有 producer/creator 表明由 `pdfTeX` / `XeTeX` / `LuaTeX` / `dvipdfmx` 等
@@ -24,7 +24,7 @@ LaTeX 生成的原生数字 PDF——不要把它当 OCR 工具继续跑，直�
 ## 转换
 
 ```powershell
-python -m latexpdf2tex convert "<pdf 或目录>" --out "<新输出目录>" --name "<可选 stem>"
+python -m pdfrebuild convert "<pdf 或目录>" --out "<新输出目录>" --name "<可选 stem>"
 ```
 
 - 只选用户指定的 `Lecture*.pdf` 等输入；不要连带处理同一目录里无关的原书 PDF。
@@ -48,7 +48,7 @@ python -m latexpdf2tex convert "<pdf 或目录>" --out "<新输出目录>" --nam
 独立验证已有重建：
 
 ```powershell
-python -m latexpdf2tex verify "<original.pdf>" "<rebuilt.pdf>"
+python -m pdfrebuild verify "<original.pdf>" "<rebuilt.pdf>"
 ```
 
 ## 当前能力与边界

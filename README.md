@@ -1,13 +1,13 @@
-# latexpdf2tex
+# pdfrebuild
 
-**A deterministic decompiler for LaTeX-generated PDFs → LaTeX + Markdown + report.**
+**Rebuild LaTeX from TeX-generated PDF display lists — math-heavy documents + Markdown + roundtrip report.**
 
 > Scope: only born-digital PDFs produced by a LaTeX engine (`pdfTeX`, `XeTeX`,
 > `LuaTeX`, `dvipdfmx`). This is **not** a general PDF converter, not OCR,
 > and not for scanned papers. Inputs whose producer is not a TeX engine are
 > rejected with an explicit error. See [Scope and limits](#scope-and-limits).
 
-`latexpdf2tex` reads the positioned glyphs, fonts, font sizes, rules and
+`pdfrebuild` reads the positioned glyphs, fonts, font sizes, rules and
 layout of a LaTeX-generated PDF, reconstructs the text / mathematics
 structure, emits readable LaTeX and Markdown with real `$...$` / `$$...$$`
 math, and then **proves the result by recompiling it and comparing it glyph by
@@ -26,25 +26,25 @@ Requirements: Python ≥ 3.10, `pymupdf`, `pdfminer.six`, `pdfmath==0.1.0`
 TeX Live 2024, DSH 0.3.0-rc.3.
 
 For this machine the package is installed in editable mode from this checkout
-(`python -m pip install -e . --no-deps`); `python -m latexpdf2tex …` works from
+(`python -m pip install -e . --no-deps`); `python -m pdfrebuild …` works from
 any directory. The `Scripts` directory of this Python is not on PATH, so use
-`python -m latexpdf2tex` (or add that directory to PATH) rather than relying
+`python -m pdfrebuild` (or add that directory to PATH) rather than relying
 on the bare console command.
 
 ## CLI
 
 ```powershell
 # metadata + scope check (rejects non-LaTeX PDFs)
-latexpdf2tex inspect "Lecture 1-Preliminaries.pdf"
+pdfrebuild inspect "Lecture 1-Preliminaries.pdf"
 
 # one PDF
-latexpdf2tex convert "Lecture 1-Preliminaries.pdf" --out out\lecture1
+pdfrebuild convert "Lecture 1-Preliminaries.pdf" --out out\lecture1
 
 # a directory of PDFs
-latexpdf2tex convert path\to\pdfs --out out\batch --pattern "Lecture *.pdf"
+pdfrebuild convert path\to\pdfs --out out\batch --pattern "Lecture *.pdf"
 
 # compare a rebuilt PDF with the original (stand-alone oracle)
-latexpdf2tex verify original.pdf rebuilt.pdf
+pdfrebuild verify original.pdf rebuilt.pdf
 ```
 
 `convert` exits 0 only when the roundtrip verification passed. A conversion
@@ -68,14 +68,14 @@ full verification result.
 The engine is an ordinary Python package and does not depend on DSH:
 
 ```python
-from latexpdf2tex import inspect_pdf, convert_pdf
+from pdfrebuild import inspect_pdf, convert_pdf
 
 info = inspect_pdf(r"Lecture 1-Preliminaries.pdf")      # raises NotLatexGeneratedError otherwise
 report = convert_pdf(r"Lecture 1-Preliminaries.pdf", r"out\lecture1")
 print(report["summary"]["roundtrip_passed"])
 ```
 
-Internal building blocks (`latexpdf2tex.analyze`, `.emit`, `.verify`) are
+Internal building blocks (`pdfrebuild.analyze`, `.emit`, `.verify`) are
 also importable for experiments.
 
 ## How verification works
@@ -175,18 +175,18 @@ optional: the Python package works by itself.
 
 This repository also contains a global-skill definition in
 [`skill/SKILL.md`](skill/SKILL.md). It is installed for the current user as a
-**directory junction** at `~/.dsh/skills/latexpdf2tex` → this repository's
-`skill/` directory; DSH's skill catalog lists it as `latexpdf2tex`, with a
+**directory junction** at `~/.dsh/skills/pdfrebuild` → this repository's
+`skill/` directory; DSH's skill catalog lists it as `pdfrebuild`, with a
 `whenToUse` trigger for LaTeX-generated PDF → LaTeX / Markdown / roundtrip
 requests. An agent seeing such a request loads the skill and calls
-`python -m latexpdf2tex inspect` / `convert` / `verify` directly — no
+`python -m pdfrebuild inspect` / `convert` / `verify` directly — no
 DSH-specific progress or server is needed.
 
 Because it is a junction, editing `skill/SKILL.md` in the repository updates
 the installed skill with no copy step.
 
 To install it for another DSH profile/user, either create a junction from
-`<DSH home>/skills/latexpdf2tex` to this repository's `skill/` directory or copy
+`<DSH home>/skills/pdfrebuild` to this repository's `skill/` directory or copy
 `skill/SKILL.md` there.
 
 ### Updating after a new version
@@ -202,19 +202,19 @@ It performs, in order:
 1. `git pull --ff-only` (skip with `-NoPull`);
 2. `python -m pip install -e . --no-deps --quiet` (skip with `-NoInstall`;
    re-run the editable install when dependencies or package metadata change);
-3. checks `python -m latexpdf2tex --version`, and ensures
-   `~/.dsh/skills/latexpdf2tex` is a junction to this repository's `skill/`
+3. checks `python -m pdfrebuild --version`, and ensures
+   `~/.dsh/skills/pdfrebuild` is a junction to this repository's `skill/`
    directory (migrating an old plain copy to `~/.dsh/skill-backups/` first).
 
 The DSH Host plugin is linked from the plugin directory on local install, so
 after `git pull` ask DSH to recompose its profile (for example call
-`plugin_manager` `set_plugin` for the `latexpdf2tex` row with `enabled:true`)
+`plugin_manager` `set_plugin` for the `pdfrebuild` row with `enabled:true`)
 or restart DSH. A plain DSH restart also reloads the current files.
 
 ## License and credits
 
 MIT. Glyph/rule extraction and the math tree/LaTeX serializer are provided by
 the installed [pdfmath](https://github.com/adamdeprince/pdfmath) 0.1.0
-(MIT) — a dependency, not a bundled copy. `latexpdf2tex` adds the document
+(MIT) — a dependency, not a bundled copy. `pdfrebuild` adds the document
 layer, layout reconstruction, calibration, Markdown emitter, verifier and
 DSH integration.

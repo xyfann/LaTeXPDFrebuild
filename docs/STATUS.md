@@ -1,6 +1,6 @@
 # Batch status (v0.1.5 / IR v0.1.6)
 
-Full 16-lecture conversion, 4-way parallel, output `latexpdf2tex_all_v015/`.
+Full 16-lecture conversion, 4-way parallel, output `pdfrebuild_all_v015/`.
 All 16 documents compile; `unresolved_findings=0` everywhere.
 
 | lecture | roundtrip verdicts | exact pages | whole doc |

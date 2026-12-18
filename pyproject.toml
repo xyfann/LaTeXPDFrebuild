@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "latexpdf2tex"
-version = "0.1.23"
-description = "Deterministic reverse conversion of LaTeX-generated PDFs to LaTeX and Markdown. Not for arbitrary PDFs."
+name = "pdfrebuild"
+version = "0.2.0"
+description = "Rebuild LaTeX from TeX-generated PDF display lists (math-heavy documents)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -22,7 +22,8 @@ dependencies = [
 ]
 
 [project.scripts]
-latexpdf2tex = "latexpdf2tex.cli:main"
+pdfrebuild = "pdfrebuild.cli:main"
+latexpdf2tex = "pdfrebuild.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

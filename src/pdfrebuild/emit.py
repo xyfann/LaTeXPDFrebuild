@@ -366,7 +366,7 @@ def render_document_latex(analyses: list[PageAnalysis], metrics: LayoutMetrics,
     if fit is None:
         fit = initial_fit(analyses, m)
     lines: list[str] = []
-    lines.append("% Generated deterministically by latexpdf2tex.")
+    lines.append("% Generated deterministically by pdfrebuild.")
     lines.append("% Input is a LaTeX-generated PDF: " + source_name.replace("\n", " "))
     lines.append("% This is a layout-faithful reconstruction, not the original source.")
     lines.append(r"\documentclass[12pt]{article}")

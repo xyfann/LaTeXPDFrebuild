@@ -98,7 +98,7 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
     blocks: list[str] = []
     note = (
         "> Reconstructed deterministically from a LaTeX-generated PDF "
-        "(`%s`) by latexpdf2tex. Only LaTeX-generated born-digital PDFs are "
+        "(`%s`) by pdfrebuild. Only LaTeX-generated born-digital PDFs are "
         "supported; this is not an OCR converter for arbitrary PDFs."
     ) % (source_name.replace("`", "").replace("\n", " "))
     blocks.append(note)

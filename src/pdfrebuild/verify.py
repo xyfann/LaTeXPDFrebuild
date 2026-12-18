@@ -1,4 +1,4 @@
-"""Recompile-and-compare verification for latexpdf2tex.
+"""Recompile-and-compare verification for pdfrebuild.
 
 The oracle compares the original PDF and the rebuilt PDF glyph by glyph and
 rule by rule.  It does not compare PDF bytes or metadata: an equivalent LaTeX

@@ -56,7 +56,7 @@ def calibrate_layout(analyses: list[PageAnalysis], metrics: LayoutMetrics,
     expected = len(flat_targets)
     history: list[float] = []
 
-    with tempfile.TemporaryDirectory(prefix="latexpdf2tex-cal-") as td:
+    with tempfile.TemporaryDirectory(prefix="pdfrebuild-cal-") as td:
         work = Path(td)
         for iteration in range(max_iter):
             for f in ("probe.tex", "probe.pdf", "probe.rowpos", "probe.aux",

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from latexpdf2tex.document import convert_pdf
+from pdfrebuild.document import convert_pdf
 
 ROOT = Path(__file__).resolve().parent.parent
 LECTURE = ROOT / "testdata" / "Lecture 1-Preliminaries.pdf"

@@ -20,14 +20,14 @@ if (-not $NoInstall) {
     if ($LASTEXITCODE -ne 0) { throw "pip install -e failed (exit $LASTEXITCODE)" }
 }
 
-$version = (& $Python -m latexpdf2tex --version) -join ""
-if ($LASTEXITCODE -ne 0) { throw "latexpdf2tex --version failed" }
-Write-Host "[update] latexpdf2tex version: $version"
+$version = (& $Python -m pdfrebuild --version) -join ""
+if ($LASTEXITCODE -ne 0) { throw "pdfrebuild --version failed" }
+Write-Host "[update] pdfrebuild version: $version"
 
 # Make the global DSH skill a link to this checkout's skill/ directory, so
 # editing skill/SKILL.md in the repository is immediately the installed skill.
 $skillSource = Join-Path $root "skill"
-$skillLink = Join-Path $env:USERPROFILE ".dsh\skills\latexpdf2tex"
+$skillLink = Join-Path $env:USERPROFILE ".dsh\skills\pdfrebuild"
 $skillsParent = Split-Path $skillLink -Parent
 New-Item -ItemType Directory -Force -Path $skillsParent | Out-Null
 
@@ -52,7 +52,7 @@ if (Test-Path -LiteralPath $skillLink) {
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
         $backupDir = Join-Path $env:USERPROFILE ".dsh\skill-backups"
         New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-        $backup = Join-Path $backupDir ("latexpdf2tex-" + $stamp)
+        $backup = Join-Path $backupDir ("pdfrebuild-" + $stamp)
         Move-Item -LiteralPath $skillLink -Destination $backup
         Write-Host "[update] old skill copy moved to: $backup"
     }
@@ -78,5 +78,5 @@ if (-not (Test-Path -LiteralPath (Join-Path $skillLink "SKILL.md"))) {
     throw "SKILL.md is not reachable through the junction: $skillLink"
 }
 Write-Host "[update] OK"
-Write-Host "[update] If the DSH Host plugin is installed, reload it by calling plugin_manager set_plugin on the latexpdf2tex row with enabled:true (or restart DSH)."
+Write-Host "[update] If the DSH Host plugin is installed, reload it by calling plugin_manager set_plugin on the pdfrebuild row with enabled:true (or restart DSH)."
 

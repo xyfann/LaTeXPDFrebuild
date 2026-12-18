@@ -80,7 +80,7 @@ def inspect_pdf(pdf: str | Path) -> dict[str, Any]:
     ok, evidence = _is_latex_generated(md)
     if not ok:
         raise NotLatexGeneratedError(
-            "latexpdf2tex only converts LaTeX-generated born-digital PDFs; " + evidence)
+            "pdfrebuild only converts LaTeX-generated born-digital PDFs; " + evidence)
     return {"path": str(path), **md, "latex_evidence": evidence,
             "suggested_engine": engine_for(md)}
 
@@ -91,7 +91,7 @@ def analyze_document(pdf: str | Path) -> tuple[list[PageAnalysis], LayoutMetrics
     ok, evidence = _is_latex_generated(md)
     if not ok:
         raise NotLatexGeneratedError(
-            "latexpdf2tex only converts LaTeX-generated born-digital PDFs; " + evidence)
+            "pdfrebuild only converts LaTeX-generated born-digital PDFs; " + evidence)
     if md.get("encrypted"):
         raise LatexPdf2TexError("encrypted PDFs are not supported")
     pages = list(extract_pages(str(path)))
@@ -180,7 +180,7 @@ def conversion_report(analyses: list[PageAnalysis], metrics: LayoutMetrics,
             "low_confidence_math_regions": low_conf,
         })
     return {
-        "tool": "latexpdf2tex", "version": __version__,
+        "tool": "pdfrebuild", "version": __version__,
         "scope": "only LaTeX-generated born-digital PDFs; not a general PDF/OCR converter",
         "input": {"path": str(input_path), "page_count": md.get("page_count"),
                   "producer": md.get("producer"), "creator": md.get("creator")},

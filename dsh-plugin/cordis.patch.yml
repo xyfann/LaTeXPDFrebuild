@@ -1,6 +1,6 @@
 - insert:
-    - id: latexpdf2tex
-      name: '@local/latexpdf2tex'
+    - id: pdfrebuild
+      name: '@local/pdfrebuild'
       config:
         python: python
 

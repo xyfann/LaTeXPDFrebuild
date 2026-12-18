@@ -1,6 +1,6 @@
 # Batch status after v0.1.17
 
-Full run: `latexpdf2tex_all_v0117/`, 16 lectures, tolerance 1.75 TeX pt.
+Full run: `pdfrebuild_all_v0117/`, 16 lectures, tolerance 1.75 TeX pt.
 All 16 documents compile and `unresolved_findings = 0`.
 
 | lecture | result |

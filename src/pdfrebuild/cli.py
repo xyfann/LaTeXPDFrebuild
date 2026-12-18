@@ -1,4 +1,4 @@
-"""Command line interface for latexpdf2tex."""
+"""Command line interface for pdfrebuild."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
         return 2
     failed = 0
     for p in pdfs:
-        outdir = args.out or str(p.parent / (p.stem + "_latexpdf2tex"))
+        outdir = args.out or str(p.parent / (p.stem + "_pdfrebuild"))
         try:
             report = convert_pdf(
                 p, outdir,
@@ -108,7 +108,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="latexpdf2tex",
+        prog="pdfrebuild",
         description=("Deterministically reverse a LaTeX-generated PDF into "
                      "LaTeX + Markdown + a report. LaTeX-generated born-digital "
                      "PDFs only; arbitrary PDFs / scans are rejected."))

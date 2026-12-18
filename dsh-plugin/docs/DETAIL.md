@@ -1,6 +1,6 @@
-# latexpdf2tex — LaTeX-generated PDF → LaTeX
+# pdfrebuild — LaTeX-generated PDF → LaTeX
 
-`latexpdf2tex` deterministically reverses a **LaTeX-generated born-digital PDF**
+`pdfrebuild` deterministically reverses a **LaTeX-generated born-digital PDF**
 into readable LaTeX / Markdown and proves the result by recompiling it.
 
 **Scope:** only PDFs whose producer is a TeX engine (`pdfTeX`, `XeTeX`,
@@ -15,12 +15,12 @@ PDFs are not supported; `pdf2tex_inspect` rejects them.
 | `pdf2tex_convert` | convert a PDF file or directory → `.tex`, `.md`, `.report.json`, `.verify.pdf` |
 | `pdf2tex_verify` | compare an original and rebuilt PDF glyph-by-glyph, page-by-page |
 
-All three shell out to the standalone Python package (`latexpdf2tex`). Nothing
+All three shell out to the standalone Python package (`pdfrebuild`). Nothing
 here is a vision/OCR or LLM step.
 
 ## Requirements
 
-- Python ≥ 3.10 with the `latexpdf2tex` package (this repository, `pip install -e .`)
+- Python ≥ 3.10 with the `pdfrebuild` package (this repository, `pip install -e .`)
 - TeX Live (`pdflatex` and/or `xelatex`; `xy` package for Xy-pic diagrams)
 - `pdfmath==0.1.0` (a dependency of the Python package)
 

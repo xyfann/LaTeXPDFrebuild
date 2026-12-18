@@ -18,7 +18,7 @@ from typing import Any
 from .analyze import PageAnalysis, Region
 from . import __version__
 
-IR_SCHEMA = "latexpdf2tex.ir/1"
+IR_SCHEMA = "pdfrebuild.ir/1"
 
 
 def build_ir(analyses: list[PageAnalysis]) -> dict[str, Any]:
@@ -90,7 +90,7 @@ def build_ir(analyses: list[PageAnalysis]) -> dict[str, Any]:
         })
 
     return {
-        "schema": IR_SCHEMA, "tool": "latexpdf2tex", "version": __version__,
+        "schema": IR_SCHEMA, "tool": "pdfrebuild", "version": __version__,
         "summary": {
             "pages": len(analyses), "glyphs_total": total_glyphs,
             "glyphs_math": total_math, "glyphs_text": total_text,

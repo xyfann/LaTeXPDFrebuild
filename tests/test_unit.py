@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pymupdf as fitz
 
-from latexpdf2tex.diagram import _direction
-from latexpdf2tex.document import NotLatexGeneratedError, _is_latex_generated, inspect_pdf
-from latexpdf2tex.emit import normalise_math_latex
+from pdfrebuild.diagram import _direction
+from pdfrebuild.document import NotLatexGeneratedError, _is_latex_generated, inspect_pdf
+from pdfrebuild.emit import normalise_math_latex
 
 
 class UnitTests(unittest.TestCase):
