@@ -319,6 +319,10 @@ def convert_pdf(pdf: str | Path, outdir: str | Path, *,
             v = verifications[-1]
             report["verification"] = v
             report["summary"]["roundtrip_passed"] = bool(v.get("passed"))
+            report["summary"]["semantic_passed"] = bool(v.get("semantic_passed"))
+            report["summary"]["semantic_verdicts"] = (
+                v.get("summary", {}).get("semantic_verdicts")
+                if "summary" in v else None)
             report["summary"]["roundtrip_verdicts"] = (
                 v.get("summary", {}).get("verdicts") if "summary" in v else None)
             report["summary"]["roundtrip_max_offset_pt"] = max(

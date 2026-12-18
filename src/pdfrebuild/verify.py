@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import difflib
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -42,6 +43,73 @@ class Token:
 
     def describe(self) -> str:
         return f"{self.text!r} {self.font} {self.size:.2f} @({self.x:.2f},{self.y:.2f})"
+
+
+def _semantic_key(t: Token, body: float) -> tuple[str, str, str]:
+    """Token identity for semantic acceptance.
+
+    Font *resource* names (CMR/CMMI/CMTI/LMRoman) are ignored for punctuation,
+    digits and ordinary letters; mathematical alphabets (blackboard/fraktur,
+    bold/tt/sf letters) are retained.  Size is reduced to TeX style tiers so
+    a subscript cannot silently become body size.
+    """
+    txt = t.text
+    up = (t.font or "").upper()
+    if not txt and "XY" in up:
+        txt = "<XY>"
+    if t.size < 0.58 * body:
+        tier = "scriptscript"
+    elif t.size < 0.85 * body:
+        tier = "script"
+    elif t.size <= 1.15 * body:
+        tier = "body"
+    else:
+        tier = "large"
+    style = ""
+    if any(c.isalpha() for c in txt):
+        if "MSBM" in up: style = "bb"
+        elif "EUFM" in up or "EUFB" in up: style = "frak"
+        elif "CMBX" in up or "LMBX" in up: style = "bold"
+        elif "CMTT" in up or "LMTT" in up: style = "tt"
+        elif "CMSS" in up or "LMSS" in up: style = "sf"
+    return (txt, tier, style)
+
+
+def _visual_order(tokens: list[Token], body: float) -> list[Token]:
+    rows: list[list[Token]] = []
+    for t in sorted(tokens, key=lambda t: -t.y):
+        if rows and abs(rows[-1][0].y - t.y) <= 0.35 * body:
+            rows[-1].append(t)
+        else:
+            rows.append([t])
+    for row in rows:
+        row.sort(key=lambda t: (t.x, t.y))
+    return [t for row in rows for t in row]
+
+
+def _semantic_page(ta: list[Token], tb: list[Token], ra: list, rb: list) -> dict[str, Any]:
+    body = Counter(round(t.size, 1) for t in ta).most_common(1)[0][0] if ta else 12.0
+    sa = _visual_order(ta, body); sb = _visual_order(tb, body)
+    ka = [_semantic_key(t, body) for t in sa]
+    kb = [_semantic_key(t, body) for t in sb]
+    same = ka == kb
+    max_dx = max_dy = 0.0
+    mism = 0
+    if same:
+        for x, y in zip(sa, sb):
+            dx = abs(x.x - y.x); dy = abs(x.y - y.y)
+            max_dx = max(max_dx, dx); max_dy = max(max_dy, dy)
+            if dx > 3.0 or dy > 2.0:
+                mism += 1
+    else:
+        mism = max(len(ka), len(kb))
+    rules_ok, _ = _rules_equal(ra, rb, tol=3.0)
+    ok = same and mism == 0 and rules_ok
+    return {"semantic_passed": ok, "semantic_same_tokens": same,
+            "semantic_mismatch_count": mism,
+            "semantic_max_dx_pt": round(max_dx, 4),
+            "semantic_max_dy_pt": round(max_dy, 4),
+            "semantic_rules_match": rules_ok}
 
 
 def _compare_tokens(a: list[Token], b: list[Token], tolerance: float) -> dict[str, Any]:
@@ -171,6 +239,7 @@ def compare_pdfs(original: str, rebuilt: str, *, tolerance: float = 0.35,
         comp = _compare_tokens(ta, tb, tolerance)
         ra = _rule_list(oa); rb = _rule_list(ob)
         rules_ok, rules_bad = _rules_equal(ra, rb, tol=tolerance)
+        semantic = _semantic_page(ta, tb, ra, rb)
         verdict = ("exact" if comp["same_token_sequence"] and comp["max_offset_pt"] <= tolerance
                    and rules_ok and dims_ok
                    else "different" if not comp["same_token_sequence"] or not rules_ok or not dims_ok
@@ -178,6 +247,8 @@ def compare_pdfs(original: str, rebuilt: str, *, tolerance: float = 0.35,
         rep = {"page": i, "verdict": verdict, "dimensions_match": dims_ok,
                "rules_original": len(ra), "rules_rebuilt": len(rb),
                "rules_match": rules_ok, "rules_mismatch": rules_bad, **comp}
+        rep.update(semantic)
+        rep["semantic_verdict"] = "semantic_pass" if semantic["semantic_passed"] else "semantic_fail"
         page_reports.append(rep)
 
     passed = all(r["verdict"] == "exact" for r in page_reports)
@@ -185,7 +256,13 @@ def compare_pdfs(original: str, rebuilt: str, *, tolerance: float = 0.35,
                "verdicts": {v: sum(1 for r in page_reports if r["verdict"] == v)
                             for v in ("exact", "shifted", "different")},
                "passed": passed, "tolerance_pt": tolerance}
-    return {"passed": passed, "summary": summary, "pages": page_reports}
+    semantic_passed = all(r["semantic_passed"] for r in page_reports)
+    summary["semantic_passed"] = semantic_passed
+    summary["semantic_verdicts"] = {
+        v: sum(1 for r in page_reports if r["semantic_verdict"] == v)
+        for v in ("semantic_pass", "semantic_fail")}
+    return {"passed": passed, "semantic_passed": semantic_passed,
+            "summary": summary, "pages": page_reports}
 
 
 def compile_tex(tex_path: str, *, engine: Optional[str] = None,
