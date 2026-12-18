@@ -113,8 +113,33 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
     # nodes: split the large-glyph rows at horizontal gaps larger than 3/4 em
     rows = _group_by_baseline(nodes_glyphs)
     node_rows: list[list[dict[str, Any]]] = []
+    used_small_ids: set[int] = set()
     for row in rows:
         groups = _split_x(row, gap_threshold=0.75 * max_size)
+        if len(groups) > 1 and small_glyphs:
+            # A superscript between two base glyphs, as in S^{-1}R, bridges
+            # what would otherwise look like two node groups.  Only attach a
+            # small glyph that touches one end of the gap, not a mid-arrow
+            # label (e.g. f over R -> R').
+            merged: list[list[Any]] = []
+            row_y = min(g.y for g in row)
+            for grp in groups:
+                if merged:
+                    prev = merged[-1]
+                    px1 = max(g.x + g.width for g in prev)
+                    nx0 = min(g.x for g in grp)
+                    bridge = [g for g in small_glyphs
+                              if g.id not in used_small_ids
+                              and px1 - 1.0 <= g.x <= nx0 + 1.0
+                              and row_y - 0.2 * max_size <= g.y <= row_y + 1.0 * max_size
+                              and (g.x - px1 <= 0.6 * max_size
+                                   or nx0 - (g.x + g.width) <= 0.6 * max_size)]
+                    if bridge:
+                        merged[-1] = sorted(prev + grp + bridge, key=lambda g: g.x)
+                        used_small_ids.update(g.id for g in bridge)
+                        continue
+                merged.append(grp)
+            groups = merged
         nodes_row = []
         for grp in groups:
             late = _text_latex_for(grp) or _latex_for(grp, page)
@@ -125,6 +150,8 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
                               "y": max(g.y for g in grp), "latex": late,
                               "x0": x0, "x1": x1})
         node_rows.append(nodes_row)
+    if used_small_ids:
+        small_glyphs = [g for g in small_glyphs if g.id not in used_small_ids]
     if len(node_rows) != 2:
         return None
     top, bot = node_rows

@@ -220,7 +220,8 @@ def _parse_and_build(page: PageExtract, glyphs: list[Any], rules: list[Rule],
         if accents and "\\bar" in late:
             nonacc = sorted([g for g in glyphs
                              if g.unicode and not unicodedata.combining(g.unicode[0])
-                             and abs(g.y - accents[0].y) < 2.0], key=lambda g: g.x)
+                             and abs(g.y - accents[0].y) < 0.35 * accents[0].size],
+                            key=lambda g: g.x)
             matches = list(re.finditer(
                 r"(?:([A-Za-z0-9])\s*)?\\bar\s*\{\s*([A-Za-z0-9])\s*\}", late))
             applied = 0
@@ -986,16 +987,25 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # owns them.  Use those orphan XY glyphs as seeds, take the surrounding
     # short lines in a tight vertical window, and try a whole-diagram parse.
     covered_now = set()
+    owner_region: dict[int, Region] = {}
     for r in regions:
         covered_now.update(r.glyph_ids)
-    stray_xy = [g for g in all_glyphs
-                if is_xy_glyph(g) and g.id not in covered_now]
-    if stray_xy:
+        for gid in r.glyph_ids:
+            owner_region[gid] = r
+    all_xy = [g for g in all_glyphs if is_xy_glyph(g)]
+    bad_xy = [g for g in all_xy
+              if g.id not in owner_region or owner_region[g.id].style != "diagram"]
+    if bad_xy:
+        # Rebuild the whole XY cluster from *all* its arrowheads, not only
+        # those currently unowned.  A malformed display region often owns
+        # part of the diagram and must be replaced as a unit.
         bs = body_size or _body_text_size(page.glyphs)
-        ylo = min(g.y for g in stray_xy) - 2.0 * bs
-        yhi = max(g.y for g in stray_xy) + 2.5 * bs
-        cand = [g for g in all_glyphs
-                if g.id not in covered_now and ylo <= g.y <= yhi]
+        ylo = min(g.y for g in all_xy) - 2.0 * bs
+        yhi = max(g.y for g in all_xy) + 2.5 * bs
+        xlo = min(g.x for g in all_xy) - 6.0 * bs
+        xhi = max(g.x for g in all_xy) + 6.0 * bs
+        cand = [g for g in all_glyphs if ylo <= g.y <= yhi
+                and xlo <= g.x <= xhi]
         if cand:
             ub = BBox(min(g.x for g in cand), min(g.y for g in cand),
                       max(g.x + g.width for g in cand),
@@ -1003,13 +1013,17 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             fake = SimpleNamespace(bbox=ub, glyph_ids=[g.id for g in cand])
             dl = build_diagram_latex(page, fake)
             if dl:
+                cand_ids = {g.id for g in cand}
+                for r in list(regions):
+                    if set(r.glyph_ids) & cand_ids:
+                        regions.remove(r)
                 big = [g for g in cand if not is_xy_glyph(g) and g.size >= 8.0]
                 regions.append(Region(
                     id=len(regions), page=page.page, style="diagram",
                     bbox=tuple(ub.as_list()), glyph_ids=[g.id for g in cand],
                     latex=dl, confidence=1.0, structural_confidence=1.0,
                     spacing_confidence=1.0, unresolved=[], unknown_nodes=[],
-                    source="xymatrix-stray-xy",
+                    source="xymatrix-cluster",
                     reps_y=float(max(g.y for g in big)) if big else float(ub.y1),
                     reps_x=float(ub.x0)))
 
@@ -1083,6 +1097,36 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         r.reps_y = float(max(g.y for g in gs
                              if g.size >= 0.85 * top_size))
         owned.update(g.id for g in added)
+
+    # Accent glyphs are often the only non-text-font glyph in a short inline
+    # expression such as "(0-bar)", so inline detection never makes a region
+    # for them.  Fold an unowned combining mark with the body glyph it sits
+    # on into a small inline math region instead of emitting an empty \bar{}.
+    for acc in all_glyphs:
+        if acc.id in owned or not acc.unicode or not unicodedata.combining(acc.unicode[0]):
+            continue
+        acx = acc.x + acc.width / 2.0
+        bases = [g for g in all_glyphs
+                 if g.id not in owned and g.unicode
+                 and not unicodedata.combining(g.unicode[0])
+                 and abs((g.x + g.width / 2.0) - acx) <= 0.35 * acc.size
+                 and 0.0 < acc.y - g.y <= 0.6 * acc.size]
+        if not bases:
+            continue
+        base = min(bases, key=lambda g: abs((g.x + g.width / 2.0) - acx))
+        pack = sorted([base, acc], key=lambda g: g.x)
+        late, conf, st, sp, unres, unk = _parse_and_build(
+            page, pack, [], Style.TEXT)
+        if not late or "\\bar{}" in late or "\\hat{}" in late or "\\tilde{}" in late:
+            continue
+        ub = BBox.union([g.bbox for g in pack])
+        regions.append(Region(
+            id=-1, page=page.page, style="inline",
+            bbox=tuple(ub.as_list()), glyph_ids=[g.id for g in pack],
+            latex=late, confidence=conf, structural_confidence=st,
+            spacing_confidence=sp, unresolved=unres, unknown_nodes=unk,
+            source="accent-pair", reps_y=float(base.y), reps_x=float(ub.x0)))
+        owned.update(g.id for g in pack)
 
     # sort regions in reading order (top to bottom, left to right)
     regions.sort(key=lambda r: (-round(r.bbox[3], 1), r.bbox[0]))
