@@ -154,6 +154,8 @@ def sanitize_math_unicode(latex: str) -> str:
     # Composite labeled arrows: pdfmath leaves the pieces of
     # \xrightarrow{\cong} as "-\to \sim =".  Recombine them.
     s = re.sub(r"-\s*\\to\s*\\sim\s*=", r"\\xrightarrow{\\cong}", s)
+    # The same composite glyph is split when used as a relation: "\sim =".
+    s = re.sub(r"\\sim\s*=", r"\\cong", s)
     for ch, repl in (("\u0302", r"\hat{}"), ("\u0303", r"\tilde{}"),
                      ("\u0304", r"\bar{}"), ("\u0338", r"\not"),
                      ("\u221a", r"\surd")):
