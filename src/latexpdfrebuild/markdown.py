@@ -57,6 +57,15 @@ def markdown_math(latex: str) -> str:
             return r"\text{" + mapped + "} "
         return m.group(0)
     s = re.sub(r"(?:\\mathit\{[A-Za-z]\}\s*){2,}", _collapse_mathit_word, s)
+    # KaTeX compatibility replacements (ordinary symbols from stmaryrd / latexsym).
+    s = re.sub(r"\\mathrm\{\s*\\llbracket\s*\}", r"[\\![", s)
+    s = re.sub(r"\\mathrm\{\s*\\rrbracket\s*\}", r"]\\!]", s)
+    s = re.sub(r"\\llbracket\b", r"[\\![", s)
+    s = re.sub(r"\\rrbracket\b", r"]\\!]", s)
+    s = re.sub(r"\\lhd\b", r"\\vartriangleleft", s)
+    s = re.sub(r"\\rhd\b", r"\\vartriangleright", s)
+    s = re.sub(r"\\lhook\s*\\to\b", r"\\hookrightarrow", s)
+    s = s.replace(r"\text{\normalsize\textit{-}}", r"\text{-}")
     return " ".join(s.split())
 
 

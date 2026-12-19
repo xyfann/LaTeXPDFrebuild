@@ -79,6 +79,8 @@ class UnitTests(unittest.TestCase):
                          r"m \equiv 1 (\mathrm{mod} 4)")
         self.assertEqual(markdown_math(r"x \in G , \mathit{f} \mathit{o} \mathit{r} \mathit{a} \mathit{l} \mathit{l} y"),
                          r"x \in G , \text{for all} y")
+        self.assertEqual(markdown_math(r"N \lhd G \rhd H , R \mathrm{\llbracket } x \mathrm{\rrbracket } , K \lhook \to F , 1\text{\normalsize\textit{-}}1"),
+                         r"N \vartriangleleft G \vartriangleright H , R [\![ x ]\!] , K \hookrightarrow F , 1\text{-}1")
 
     def test_md_row_coalesces_adjacent_math_only(self):
         r1 = Region(id=1, page=1, style="inline", bbox=(10.0, 100.0, 22.0, 110.0),
