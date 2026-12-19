@@ -25,8 +25,11 @@ _MD_ESCAPES = {
 }
 
 _PROSE_WORDS_IN_MATH = {
-    "for", "all", "and", "or", "if", "then", "else", "where", "with",
-    "when", "let", "not", "is", "in", "on", "of", "by", "to", "otherwise",
+    "for": "for", "all": "all", "forall": "for all",
+    "and": "and", "or": "or", "if": "if", "then": "then", "else": "else",
+    "where": "where", "with": "with", "when": "when", "let": "let",
+    "not": "not", "is": "is", "in": "in", "on": "on", "of": "of",
+    "by": "by", "to": "to", "otherwise": "otherwise",
 }
 
 
@@ -46,8 +49,9 @@ def markdown_math(latex: str) -> str:
     def _collapse_mathit_word(m: re.Match[str]) -> str:
         letters = re.findall(r"\\mathit\{([A-Za-z])\}", m.group(0))
         word = "".join(letters)
-        if word.lower() in _PROSE_WORDS_IN_MATH:
-            return r"\text{" + word + "} "
+        mapped = _PROSE_WORDS_IN_MATH.get(word.lower())
+        if mapped:
+            return r"\text{" + mapped + "} "
         return m.group(0)
     s = re.sub(r"(?:\\mathit\{[A-Za-z]\}\s*){2,}", _collapse_mathit_word, s)
     return " ".join(s.split())
