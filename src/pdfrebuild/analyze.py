@@ -477,6 +477,29 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
                     used.add(g.id)
                     script_peers.append(g)
                     script_changed = True
+            # Also pick up a stacked superscript (e.g. "(1)" in CMR8 sitting
+            # directly over subscript "n" in A_n^{(1)} / S_n^{(1)}).
+            for g in page.glyphs:
+                if g.id in used or not g.unicode or not g.unicode.strip():
+                    continue
+                if g.size >= 0.85 * maxsize or unicodedata.combining(g.unicode[0]):
+                    continue
+                base_name = (g.font.base_name or "")
+                if not (is_math_family((g.font.family or "") + " " + base_name)
+                        or base_name.startswith(("CMR", "LMRoman"))):
+                    continue
+                gx0, gy0, gx1, gy1 = g.bbox.as_list()
+                if any(abs(gx0 - s.x) <= 0.65 * maxsize
+                       and 0.0 < g.y - s.y <= 0.65 * maxsize
+                       for s in script_peers):
+                    info["ids"].add(g.id)
+                    info["added"].append(g.id)
+                    b = info["bbox"]
+                    b[0] = min(b[0], gx0); b[1] = min(b[1], gy0)
+                    b[2] = max(b[2], gx1); b[3] = max(b[3], gy1)
+                    used.add(g.id)
+                    script_peers.append(g)
+                    script_changed = True
 
     return infos
 
@@ -851,6 +874,11 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                                 and ln.bbox.x0 - 2.0 <= g.x <= ln.bbox.x1 + 2.0):
                             foreign = True
                             break
+                elif (g.y < 75.0 and g.size <= 0.85 * text_body
+                      and (g.unicode or "").isdigit()
+                      and eq_min_body_y - g.y > 0.7 * text_body):
+                    # Lone page-number footer (e.g. "1" at y=68.7 under a low display).
+                    foreign = True
                 if not foreign:
                     keep.append(gid)
             keep_set = set(keep)
@@ -1742,6 +1770,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # A region can begin with a script-size glyph whose body-size base was
     # split off into prose, e.g. "n(k)" from "M_n(k)".  If a body-size letter
     # abuts the left edge of such a region, pull it back in and reparse.
+    body_for_base = body_size or _body_text_size(page.glyphs)
     for r in list(regions):
         if r.style != "inline":
             continue
@@ -1749,16 +1778,15 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                      key=lambda g: g.x)
         if not rgs:
             continue
-        top_size = max(g.size for g in rgs)
         first = rgs[0]
-        if first.size >= 0.85 * top_size:
+        if first.size >= 0.85 * body_for_base:
             continue
         added: list[Any] = []
         right_edge = first.x
         for g in sorted((g for g in all_glyphs if g.id not in owned
                          and (g.unicode or "").isalpha()),
                         key=lambda g: -g.x):
-            if g.size < 0.85 * top_size or abs(g.y - first.y) > 3.0:
+            if g.size < 0.85 * body_for_base or not (r.bbox[1] - 2.0 <= g.y <= r.bbox[3] + 2.0):
                 continue
             gap = right_edge - (g.x + g.width)
             if -0.2 <= gap <= 2.5:
@@ -1774,11 +1802,66 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         late, conf, st, sp, unres, unk = _parse_and_build(page, gs, [], style)
         if not late:
             continue
+        # If pdfmath formats stacked 8pt sup/sub after a recovered 12pt letter
+        # as "\mathrm{A} \begin{matrix} (1) \\ n \end{matrix}", rewrite it
+        # cleanly to "\mathrm{A}_{n}^{(1)}".
+        m_stk = re.match(
+            r"^((?:\\mathrm\{[A-Za-z]+\}|[A-Za-z]))\s*\\begin\{matrix\}\s*(.+?)\s*\\\\\s*(.+?)\s*\\end\{matrix\}$",
+            late,
+            flags=re.DOTALL,
+        )
+        if m_stk:
+            late = f"{m_stk.group(1)}_{{{m_stk.group(3).strip()}}}^{{{m_stk.group(2).strip()}}}"
         r.glyph_ids = ids
         r.bbox = tuple(ub.as_list())
         r.latex = late
         r.reps_y = _pick_rep_y(gs, r.reps_y)
         owned.update(g.id for g in added)
+
+    # Recover unowned radicand digits/letters sitting directly beneath a
+    # radical overbar rule whose "√" was parsed without its radicand (e.g.
+    # "\sqrt[3]{2}" or "\sqrt{2}" where "2" in CMR12 fell back to prose).
+    rad_body = body_size or _body_text_size(page.glyphs)
+    for r in regions:
+        if r.style != "inline" or ("√" not in r.latex and r"\mathrm{√}" not in r.latex):
+            continue
+        rgs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+        rads = [g for g in rgs if (g.unicode or "") == "√"]
+        if not rads:
+            continue
+        rad = rads[-1]
+        bars = [ru for ru in page.rules
+                if ru.bbox.height <= 2.0 and ru.bbox.width >= 2.0
+                and abs((rad.x + rad.width) - ru.bbox.x0) <= 3.5
+                and abs(rad.y - ru.bbox.cy) <= 4.0]
+        if not bars:
+            continue
+        ru = min(bars, key=lambda x: abs(x.bbox.cy - rad.y))
+        extra_rad = [g for g in all_glyphs
+                     if g.id not in owned and g.unicode and g.unicode.strip()
+                     and ru.bbox.x0 - 1.5 <= g.x <= ru.bbox.x1 + 1.5
+                     and 0.0 < ru.bbox.cy - g.y <= 1.2 * rad_body]
+        if not extra_rad:
+            continue
+        pack = sorted(rgs + extra_rad, key=lambda g: g.x)
+        ub = BBox.union([g.bbox for g in pack])
+        rs = [r0 for r0 in page.rules
+              if ub.x0 - 0.5 <= r0.bbox.cx <= ub.x1 + 0.5
+              and ub.y0 - 2.0 <= r0.bbox.cy <= ub.y1 + 2.0]
+        late, conf, st, sp, unres, unk = _parse_and_build(page, pack, rs, Style.TEXT)
+        if late and (r"\sqrt" in late or "√" not in late):
+            r.glyph_ids = [g.id for g in pack]
+            r.bbox = tuple(ub.as_list())
+            r.latex = late
+            r.confidence = conf
+            r.structural_confidence = st
+            r.spacing_confidence = sp
+            r.unresolved = unres
+            r.unknown_nodes = unk
+            r.source = "radical-radicand-recovered"
+            r.reps_y = _pick_rep_y(pack, r.reps_y)
+            r.reps_x = float(ub.x0)
+            owned.update(g.id for g in extra_rad)
 
     # Accent glyphs are often the only non-text-font glyph in a short inline
     # expression such as "(0-bar)", so inline detection never makes a region

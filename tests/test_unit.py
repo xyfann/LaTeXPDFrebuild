@@ -77,6 +77,8 @@ class UnitTests(unittest.TestCase):
                          r"R / \ker(\sigma) \mapsto R' \neq 0")
         self.assertEqual(markdown_math(r"m \equiv 1 (\mathrm{mo} \mathrm{d} 4)"),
                          r"m \equiv 1 (\mathrm{mod} 4)")
+        self.assertEqual(markdown_math(r"x \in G , \mathit{f} \mathit{o} \mathit{r} \mathit{a} \mathit{l} \mathit{l} y"),
+                         r"x \in G , \text{for} \text{all} y")
 
     def test_md_row_coalesces_adjacent_math_only(self):
         r1 = Region(id=1, page=1, style="inline", bbox=(10.0, 100.0, 22.0, 110.0),
