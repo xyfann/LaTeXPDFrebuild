@@ -1713,7 +1713,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             made = []
             split_st = Style.DISPLAY if r.style == "display" else Style.TEXT
             for li, lg in enumerate(line_gs):
-                if not lg or (r.style == "display" and len(lg) < 2):
+                if len(lg) < 2:
                     continue
                 b = BBox(min(g.x for g in lg), min(g.y for g in lg),
                          max(g.x + g.width for g in lg),
@@ -2508,7 +2508,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                       if ru.bbox.height <= 1.5 and 2.5 <= ru.bbox.width <= 12.0
                       and r.bbox[0] - 1.5 <= ru.bbox.cx <= r.bbox[2] + 1.5
                       and r.bbox[1] - 2.5 <= ru.bbox.cy <= r.bbox[3] + 2.5]
-        if short_bars and len(short_bars) > r.latex.count(r"\underline{"):
+        if short_bars and len(short_bars) > r.latex.count(r"\underline{") + r.latex.count(r"\overline{"):
             for ru in short_bars:
                 cands = [g for g in rgs
                          if (g.unicode or "").isalpha()
@@ -2524,8 +2524,8 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     elif re.search(r"\(\s*" + re.escape(ch) + r"\s*\)", r.latex):
                         r.latex = re.sub(r"\(\s*" + re.escape(ch) + r"\s*\)",
                                          r"( \\underline{" + ch + "} )", r.latex, count=1)
-                    elif len(re.findall(r"(?<![\\A-Za-z])" + re.escape(ch) + r"(?![A-Za-z])", r.latex)) == 1:
-                        r.latex = re.sub(r"(?<![\\A-Za-z])" + re.escape(ch) + r"(?![A-Za-z])",
+                    elif len(re.findall(r"(?<![\\A-Za-z{])" + re.escape(ch) + r"(?![A-Za-z}])", r.latex)) == 1:
+                        r.latex = re.sub(r"(?<![\\A-Za-z{])" + re.escape(ch) + r"(?![A-Za-z}])",
                                          r"\\underline{" + ch + "}", r.latex, count=1)
         # Fix 6pt 'n' superscript on \mathbb{N}^n inside \prod/\sum limits when
         # pdfmath drops it outside as "_{n}" or body "n".
