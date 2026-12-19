@@ -1699,7 +1699,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             maxsize = max(g.size for g in gs)
             big = [g for g in gs if g.size >= 0.85 * maxsize]
             baselines: list[float] = []
-            y_thresh = (0.5 if r.style == "inline" else 0.7) * maxsize
+            y_thresh = 0.7 * maxsize
             for g in sorted(big, key=lambda g: -g.y):
                 if not baselines or abs(g.y - baselines[-1]) > y_thresh:
                     baselines.append(float(g.y))
@@ -2545,7 +2545,6 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             def _fix_fake_ov(m: re.Match[str]) -> str:
                 has_ru = any(ru.bbox.height <= 1.5 and r.bbox[0] - 1 <= ru.bbox.cx <= r.bbox[2] + 1
                              and r.bbox[1] - 2 <= ru.bbox.cy <= r.bbox[3] + 2
-                             and ru.bbox.y0 > r.reps_y + 0.5 * body_for_ss
                              for ru in page.rules)
                 if has_ru:
                     return m.group(0)
