@@ -519,7 +519,15 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
                 latex = markdown_math(display.latex)
                 if tag:
                     latex = latex + r" \tag{" + tag + "}"
-                blocks.append("$$\n" + latex + "\n$$")
+                if display.style == "diagram" or r"\xymatrix" in latex:
+                    # KaTeX/MathJax do not support xy-pic; emit clean fenced LaTeX
+                    # instead of a guaranteed red ParseError in MD previews.
+                    pretty = re.sub(r"^(\\xymatrix[^{]*\{)\s*", r"\1\n  ", latex)
+                    pretty = re.sub(r"\s*\\\\\s*", " \\\\\\\\\n  ", pretty)
+                    pretty = re.sub(r"\s*\}\s*$", "\n}", pretty)
+                    blocks.append("```latex\n" + pretty + "\n```")
+                else:
+                    blocks.append("$$\n" + latex + "\n$$")
                 first_body = False
                 continue
 

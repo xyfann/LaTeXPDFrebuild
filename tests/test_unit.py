@@ -184,6 +184,15 @@ class UnitTests(unittest.TestCase):
         self.assertIn("| X | Y |\n| --- | --- |\n| 1 | 2 |", md)
         self.assertIn(r"a = b \tag{1}", md)
         self.assertIn("```\nx=\ny;\n```", md)
+        diag = Row(baseline=300.0, items=[
+            Region(id=2, page=1, style="diagram", bbox=(100.0, 250.0, 260.0, 320.0),
+                   glyph_ids=[], latex=r"\xymatrix@C=25.00pt@R=25.00pt{ R \ar[r] & S \\ T \ar[ur] & U }",
+                   confidence=1.0, structural_confidence=1.0, spacing_confidence=1.0, reps_y=300.0, reps_x=100.0),
+        ])
+        pa_d = PageAnalysis(page=1, width=600.0, height=800.0, glyphs=[], rules=[], regions=[], rows=[diag])
+        md_d = render_markdown([pa_d], {}, source_name="d.pdf", body_size=12.0)
+        self.assertIn("```latex\n\\xymatrix", md_d)
+        self.assertNotIn("$$\n\\xymatrix", md_d)
 
 
 if __name__ == "__main__":
