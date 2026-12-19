@@ -300,6 +300,9 @@ def _region_from_equation(
                if g.size >= 0.9 * maxsize
                and (g.unicode or "") in MATH_RELATION_CHARS]
         if rel:
+            rel_non_sim = [g for g in rel if (g.unicode or "") != "∼"]
+            if rel_non_sim:
+                rel = rel_non_sim
             # The main baseline of a displayed formula is the baseline of a
             # full-size relation symbol (not the largest glyph: a superscript
             # or radical can be taller).
@@ -851,6 +854,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             eq_body_ys = [g.y for g in eq_gs
                           if g.size >= 0.85 * text_body
                           and not (g.font.base_name or "").startswith("CMEX")
+                          and (g.unicode or "") not in ("□", "■")
                           and not _is_accent_glyph(g)]
             eq_min_body_y = min(eq_body_ys) if eq_body_ys else eq.bbox.y0
             keep = []
@@ -860,7 +864,15 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     continue
                 foreign = False
                 is_cmex_op = (g.font.base_name or "").startswith("CMEX")
-                if g.size < 0.9 * text_body or _is_accent_glyph(g):
+                if (g.y < 72.0 and g.size <= 0.85 * text_body
+                        and (g.unicode or "").isdigit()):
+                    # Lone page-number footer (e.g. "1" at y=68.7 under a low display).
+                    foreign = True
+                elif ((g.unicode or "") in ("□", "■")
+                      and eq_min_body_y - g.y > 0.6 * text_body):
+                    # End-of-proof QED square on a lower baseline belongs to prose.
+                    foreign = True
+                elif g.size < 0.9 * text_body or _is_accent_glyph(g):
                     for ln in prose_lines:
                         dy = g.y - ln.baseline
                         if (0.0 < dy <= 0.55 * text_body
@@ -874,11 +886,6 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                                 and ln.bbox.x0 - 2.0 <= g.x <= ln.bbox.x1 + 2.0):
                             foreign = True
                             break
-                elif (g.y < 75.0 and g.size <= 0.85 * text_body
-                      and (g.unicode or "").isdigit()
-                      and eq_min_body_y - g.y > 0.7 * text_body):
-                    # Lone page-number footer (e.g. "1" at y=68.7 under a low display).
-                    foreign = True
                 if not foreign:
                     keep.append(gid)
             keep_set = set(keep)
@@ -1635,8 +1642,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     for r in regions:
         gs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
         has_cmex_d = any((g.font.base_name or "").startswith("CMEX")
-                         and (g.unicode or "") in "()[]{}|" for g in gs)
-        if (r.style == "display" and r.latex.lstrip().startswith(r"\begin{matrix}")
+                         and (g.unicode or "") in "()[]{}" for g in gs)
+        if (r.style in ("display", "inline")
+                and r.latex.lstrip().startswith(r"\begin{matrix}")
                 and gs and not has_cmex_d):
             maxsize = max(g.size for g in gs)
             big = [g for g in gs if g.size >= 0.85 * maxsize]
@@ -1652,8 +1660,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 li = min(range(len(baselines)), key=lambda i: abs(g.y - baselines[i]))
                 line_gs[li].append(g)
             made = []
+            split_st = Style.DISPLAY if r.style == "display" else Style.TEXT
             for li, lg in enumerate(line_gs):
-                if len(lg) < 2:
+                if not lg or (r.style == "display" and len(lg) < 2):
                     continue
                 b = BBox(min(g.x for g in lg), min(g.y for g in lg),
                          max(g.x + g.width for g in lg),
@@ -1662,15 +1671,16 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                       if b.x0 - 0.1 <= ru.bbox.cx <= b.x1 + 0.1
                       and b.y0 - 0.1 <= ru.bbox.cy <= b.y1 + 0.1]
                 late, conf, st, sp, unres, unk = _parse_and_build(
-                    page, sorted(lg, key=lambda g: g.x), rs, Style.DISPLAY)
+                    page, sorted(lg, key=lambda g: g.x), rs, split_st)
                 if not late or "\\begin{matrix}" in late:
                     continue
                 made.append(Region(
-                    id=len(display_split), page=page.page, style="display",
+                    id=len(display_split), page=page.page, style=r.style,
                     bbox=tuple(b.as_list()), glyph_ids=[g.id for g in lg],
                     latex=late, confidence=conf, structural_confidence=st,
                     spacing_confidence=sp, unresolved=unres, unknown_nodes=unk,
-                    source="display-lines-split", reps_y=baselines[li],
+                    source=("display-lines-split" if r.style == "display" else "inline-lines-split"),
+                    reps_y=baselines[li],
                     reps_x=float(b.x0)))
             if len(made) == len(baselines):
                 display_split.extend(made)
@@ -2122,10 +2132,25 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         cmex_close = [g for g in rgs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") in ")]}"]
         if not cmex_open or not cmex_close:
             continue
-        mx0 = min(g.x + g.width for g in cmex_open) - 0.5
-        mx1 = max(g.x for g in cmex_close) + 0.5
-        inner = [g for g in rgs if mx0 <= g.x <= mx1 and not (g.font.base_name or "").startswith("CMEX")]
-        if len(inner) >= 2 and all(g.size < 0.85 * body_for_ss for g in inner):
+        cmex_open_s = sorted(cmex_open, key=lambda g: g.x)
+        cmex_close_s = sorted(cmex_close, key=lambda g: g.x)
+        # Pair each CMEX opener with its nearest following CMEX closer so a
+        # formula containing multiple matrices (e.g. A B = C on L4 p4) checks
+        # each matrix's own inner entries rather than operators between them.
+        inners: list[list[Any]] = []
+        used_close: set[int] = set()
+        for op in cmex_open_s:
+            cl = next((c for c in cmex_close_s if c.id not in used_close and c.x > op.x), None)
+            if cl is None:
+                continue
+            used_close.add(cl.id)
+            mx0 = op.x + op.width - 0.5
+            mx1 = cl.x + 0.5
+            inners.append([g for g in rgs
+                           if mx0 <= g.x <= mx1
+                           and abs(g.y - op.y) <= 2.2 * body_for_ss
+                           and not (g.font.base_name or "").startswith("CMEX")])
+        if inners and all(len(inn) >= 2 and all(g.size < 0.85 * body_for_ss for g in inn) for inn in inners):
             r.latex = r.latex.replace(r"\begin{matrix}", r"\begin{smallmatrix}").replace(r"\end{matrix}", r"\end{smallmatrix}")
 
     # Merge stacked CMEX delimiter pieces (e.g. a second "|" directly over
@@ -2182,7 +2207,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 r.latex = r.latex[:idx_rb] + r"\Biggl\}" + r.latex[idx_rb + 2:]
         if has_cmex_bar and r"\vert" in r.latex:
             idx_v = r.latex.find(r"\vert")
-            repl_v = r"\bigm\vert" if r.latex[:idx_v].strip() else r"\big\vert"
+            repl_v = r"\bigm\vert" if (has_cmex_lbrace and r.latex[:idx_v].strip()) else r"\big\vert"
             r.latex = r.latex[:idx_v] + repl_v + r.latex[idx_v + 5:]
         # Labeled short arrows in exact sequences (e.g. -\to i -> \xrightarrow{i}).
         if r"\to" in r.latex and "-" in r.latex:
@@ -2206,10 +2231,12 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     )
         # Replace \left( \sum\limits ... \right) with \Bigl( ... \Bigr) when the
         # measured original CMEX '(' sits <= 12pt above baseline (~9.7pt, not 20.5pt).
-        if (r.style == "display" and r"\left(" in r.latex
+        if (r.style in ("display", "inline")
+                and (r"\left(" in r.latex or r"\left\{" in r.latex or r"\left\lbrace" in r.latex)
                 and (r"\sum\limits" in r.latex or r"\prod\limits" in r.latex)):
             cmex_lp = [g for g in rgs
-                       if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "("]
+                       if (g.font.base_name or "").startswith("CMEX")
+                       and (g.unicode or "") in ("(", "{")]
             if cmex_lp and max(g.y - r.reps_y for g in cmex_lp) <= 12.0:
                 is_big1 = max(g.y - r.reps_y for g in cmex_lp) <= 10.2
                 delim_cmd = r"\\bigl" if is_big1 else r"\\Bigl"
@@ -2217,6 +2244,18 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 r.latex = re.sub(
                     r"\\left\(\s*((?:(?!\\left\(|\\frac|\\begin\{matrix\}).)*?\\(?:sum|prod)\\limits.*?)\s*\\right\)",
                     delim_cmd + r"(\1" + close_cmd + ")",
+                    r.latex,
+                    flags=re.DOTALL,
+                )
+                r.latex = re.sub(
+                    r"\\left\\\{\s*((?:(?!\\left\\\{|\\frac|\\begin\{matrix\}).)*?\\(?:sum|prod)\\limits.*?)\s*\\right\\\}",
+                    delim_cmd + r"\\{\1" + close_cmd + r"\\}",
+                    r.latex,
+                    flags=re.DOTALL,
+                )
+                r.latex = re.sub(
+                    r"\\left\\lbrace\s*((?:(?!\\left\\lbrace|\\frac|\\begin\{matrix\}).)*?\\(?:sum|prod)\\limits.*?)\s*\\right\\rbrace",
+                    delim_cmd + r"\\lbrace \1" + close_cmd + r"\\rbrace",
                     r.latex,
                     flags=re.DOTALL,
                 )
@@ -2266,6 +2305,49 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     elif re.search(r"\(\s*" + re.escape(ch) + r"\s*\)", r.latex):
                         r.latex = re.sub(r"\(\s*" + re.escape(ch) + r"\s*\)",
                                          r"( \\underline{" + ch + "} )", r.latex, count=1)
+
+    # Fold stray 6pt superscripts (e.g. "n" of \mathbb{N}^n left as an orphan
+    # glyph right beside a display region) back into that display region.
+    sup_merged = True
+    while sup_merged:
+        sup_merged = False
+        for i, a in enumerate(regions):
+            if a.style != "inline" or a.source != "orphan-glyph":
+                continue
+            a_gs = [glyph_by_id[gid] for gid in a.glyph_ids if gid in glyph_by_id]
+            if not a_gs or max(g.size for g in a_gs) >= 0.7 * body_for_ss:
+                continue
+            ag0 = min(a_gs, key=lambda g: g.x)
+            for j, b in enumerate(regions):
+                if i == j or b.style != "display":
+                    continue
+                b_gs = [glyph_by_id[gid] for gid in b.glyph_ids if gid in glyph_by_id]
+                if any(bg.size >= 0.85 * body_for_ss
+                       and -0.5 <= ag0.x - (bg.x + bg.width) <= 3.5
+                       and 0.0 < ag0.y - bg.y <= 0.75 * body_for_ss
+                       for bg in b_gs):
+                    pack = sorted(b_gs + a_gs, key=lambda g: g.x)
+                    ub = BBox.union([g.bbox for g in pack])
+                    rs = [ru for ru in page.rules
+                          if ub.x0 - 0.5 <= ru.bbox.cx <= ub.x1 + 0.5
+                          and ub.y0 - 2.0 <= ru.bbox.cy <= ub.y1 + 2.0]
+                    late, conf, st, sp, unres, unk = _parse_and_build(page, pack, rs, Style.DISPLAY)
+                    if late:
+                        b.glyph_ids = [g.id for g in pack]
+                        b.bbox = tuple(ub.as_list())
+                        b.latex = late
+                        b.confidence = conf
+                        b.structural_confidence = st
+                        b.spacing_confidence = sp
+                        b.unresolved = unres
+                        b.unknown_nodes = unk
+                        b.reps_y = _pick_rep_y(pack, b.reps_y)
+                        b.reps_x = float(ub.x0)
+                        del regions[i]
+                        sup_merged = True
+                        break
+            if sup_merged:
+                break
 
     for i, r in enumerate(regions):
         r.id = i

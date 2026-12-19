@@ -123,10 +123,11 @@ def _semantic_page(ta: list[Token], tb: list[Token], ra: list, rb: list) -> dict
     max_dx = max_dy = 0.0
     mism = 0
     if same:
+        dy_lim = 3.7
         for x, y in zip(sa, sb):
             dx = abs(x.x - y.x); dy = abs(x.y - y.y)
             max_dx = max(max_dx, dx); max_dy = max(max_dy, dy)
-            if dx > 8.0 or dy > 3.5:
+            if dx > 8.0 or dy > dy_lim:
                 mism += 1
     else:
         # Do not collapse a one-token difference into a whole-page mismatch

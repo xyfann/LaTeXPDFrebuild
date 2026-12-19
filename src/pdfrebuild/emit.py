@@ -245,6 +245,13 @@ def sanitize_math_unicode(latex: str) -> str:
         r"\\sum\\limits_{\1,",
         s,
     )
+    # pdfmath sometimes puts both lower limits of "\sum_{i=1}^m \sum_{j=1}^n"
+    # under the first \sum and leaves the second \sum with no lower limit.
+    s = re.sub(
+        r"\\sum\\limits_\{([A-Za-z0-9]+\s*=\s*[A-Za-z0-9]+)\s*(?:\\mskip\s+-?[0-9.]+\s*mu\s*)?([A-Za-z0-9]+\s*=\s*[A-Za-z0-9]+)\}\s*\^\s*\{([^{}]+)\}\s*\\sum\\limits\s*\^\s*\{([^{}]+)\}",
+        r"\\sum\\limits_{\1}^{\3} \\sum\\limits_{\2}^{\4}",
+        s,
+    )
     # \notin is drawn as a slash over the \in glyph.  pdfmath leaves the two
     # glyphs as the sequence "\in /"; restore the negated relation.  Only
     # compensate the measured relation-to-next-token gap when something
