@@ -5,11 +5,11 @@ from pathlib import Path
 import pymupdf as fitz
 
 from types import SimpleNamespace
-from pdfrebuild.analyze import Region
+from pdfrebuild.analyze import PageAnalysis, Region, Row, normalise_lm_unicodes
 from pdfrebuild.diagram import _direction
 from pdfrebuild.document import NotLatexGeneratedError, _is_latex_generated, inspect_pdf
-from pdfrebuild.emit import normalise_math_latex, restore_matrix_ampersands
-from pdfrebuild.markdown import _md_row, markdown_math
+from pdfrebuild.emit import LayoutMetrics, normalise_math_latex, render_document_latex, restore_matrix_ampersands
+from pdfrebuild.markdown import _md_row, markdown_math, render_markdown
 from pdfrebuild.verify import Token, _filter_math_rules, audit_markdown
 
 
@@ -105,6 +105,27 @@ class UnitTests(unittest.TestCase):
         dirty = audit_markdown("Bad $a \\mskip 3.0mu b \\mapstochar \\to c \\not = d$, $\\underline{1 +}$, and $\\begin{smallmatrix} 0 0 \\\\ a 0 \\end{smallmatrix}$.\n")
         self.assertFalse(dirty["md_clean"])
         self.assertGreaterEqual(dirty["total_defects"], 5)
+
+    def test_cjk_preamble_and_narrow_margin_markdown(self):
+        self.assertEqual(normalise_math_latex(r"\bigcap_{\mathfrak{q}\ \mathrm{素}}"),
+                         r"\bigcap_{\mathfrak{q}\ \text{素}}")
+        r_disp = Region(id=1, page=1, style="display", bbox=(200.0, 65.0, 320.0, 78.0),
+                        glyph_ids=[], latex="u a + v p^{n} = 1 ,", confidence=1.0,
+                        structural_confidence=1.0, spacing_confidence=1.0, reps_y=68.3, reps_x=200.0)
+        g_cjk = SimpleNamespace(id=1, unicode="解", x=70.0, y=760.0, width=12.0, height=12.0,
+                                size=12.0, font=SimpleNamespace(base_name="SimSun", family=None))
+        r_pgnum = Row(baseline=40.0, items=[
+            SimpleNamespace(id=2, unicode="1", x=290.0, y=40.0, width=6.0, height=10.0,
+                            size=10.0, font=SimpleNamespace(base_name="CMR10", family="cmr"))
+        ])
+        pa = PageAnalysis(page=1, width=597.5, height=845.0, glyphs=[g_cjk], regions=[r_disp],
+                          rows=[Row(baseline=760.0, items=[g_cjk]), Row(baseline=68.3, items=[r_disp]), r_pgnum],
+                          rules_count=0, warnings=[])
+        tex = render_document_latex([pa], LayoutMetrics(left=68.0, text_width=460.0, page_width=597.5, page_height=845.0, body_size=12.0))
+        self.assertIn(r"\usepackage[UTF8]{ctex}", tex)
+        md = render_markdown([pa], {}, source_name="hw9.pdf", body_size=12.0)
+        self.assertIn("u a + v p^{n} = 1", md)
+        self.assertNotIn("\n\n1\n", md)
 
 
 if __name__ == "__main__":

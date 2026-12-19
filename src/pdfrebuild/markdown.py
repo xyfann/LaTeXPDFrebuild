@@ -166,9 +166,10 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
         body = []
         for r in rows:
             top = a.height - r.baseline
-            if a.page > 1 and top < 90:
+            plain0 = _plain_row(r).strip()
+            if a.page > 1 and (top < 62 or (top < 90 and re.match(r"^(?:LECTURE\s+\d+\b|CHAPTER\s+\d+\b|\d+)$", plain0, re.I))):
                 continue  # running header
-            if r.baseline < 90:
+            if r.baseline < 62 or (r.baseline < 90 and plain0.isdigit() and len(plain0) <= 4):
                 continue  # page number
             body.append(r)
 

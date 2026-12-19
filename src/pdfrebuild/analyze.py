@@ -70,6 +70,9 @@ def glyph_text(g) -> str:
     return g.unicode or ""
 
 
+_DIGIT_NAMES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+
+
 def normalise_lm_unicodes(page: PageExtract) -> None:
     """Make ``g.unicode`` follow ToUnicode for LMRoman Type0 glyphs in place."""
     for g in page.glyphs:
@@ -89,9 +92,17 @@ def normalise_lm_unicodes(page: PageExtract) -> None:
             continue
         if g.unicode == g.unicode_from_pdf:
             continue
+        u = g.unicode_from_pdf
+        sym_name = None
+        if len(u) == 1 and u.isascii():
+            if u.isalpha():
+                sym_name = u
+            elif u.isdigit():
+                sym_name = _DIGIT_NAMES[int(u)]
         r = g.resolved
         try:
-            g._resolved = replace(r, symbol=replace(r.symbol, unicode=g.unicode_from_pdf))
+            new_sym = replace(r.symbol, unicode=u, glyph=sym_name, base=sym_name) if sym_name else replace(r.symbol, unicode=u)
+            g._resolved = replace(r, symbol=new_sym)
         except Exception:
             # Read-only helper fallback: consumers that use glyph_text still
             # get the correct character even if pdfmath's cache cannot be
@@ -2102,7 +2113,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                  if g.unicode
                  and not unicodedata.combining(g.unicode[0])
                  and abs((g.x + g.width / 2.0) - acx) <= 0.35 * acc.size
-                 and 0.0 < acc.y - g.y <= 0.6 * acc.size]
+                 and -0.2 <= acc.y - g.y <= 0.6 * acc.size]
         if not bases:
             continue
         base = min(bases, key=lambda g: abs((g.x + g.width / 2.0) - acx))
@@ -2671,6 +2682,79 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                         disp_sub_merged = True
                         break
             if disp_sub_merged:
+                break
+
+    # Rejoin a floating '\sim' split out of a display block with '=' directly below it
+    # into inline '\cong' (e.g. R/P \cong Z/(p)), and attach slightly separated
+    # superscripts (e.g. \bar{p}^{\,n} with 0.4pt \, gap) to their preceding base.
+    sim_merged = True
+    while sim_merged:
+        sim_merged = False
+        for i, a in enumerate(regions):
+            if len(a.glyph_ids) != 1 or a.latex.strip() != r"\sim":
+                continue
+            for j, b in enumerate(regions):
+                if i == j or b.latex.strip() != "=":
+                    continue
+                if abs(a.bbox[0] - b.bbox[0]) <= 2.5 and -1.5 <= a.bbox[1] - b.bbox[3] <= 3.5:
+                    ags = [glyph_by_id[gid] for gid in a.glyph_ids if gid in glyph_by_id]
+                    bgs = [glyph_by_id[gid] for gid in b.glyph_ids if gid in glyph_by_id]
+                    pack = sorted(ags + bgs, key=lambda g: g.x)
+                    ub = BBox.union([g.bbox for g in pack])
+                    late, conf, st, sp, unres, unk = _parse_and_build(page, pack, [], Style.TEXT)
+                    if late:
+                        b.glyph_ids = [g.id for g in pack]
+                        b.bbox = tuple(ub.as_list())
+                        b.latex = late
+                        b.style = "inline"
+                        b.confidence = conf; b.structural_confidence = st; b.spacing_confidence = sp
+                        b.unresolved = unres; b.unknown_nodes = unk
+                        b.reps_y = float(bgs[0].y) if bgs else _pick_rep_y(pack, b.reps_y)
+                        b.reps_x = float(ub.x0)
+                        del regions[i]
+                        sim_merged = True
+                        break
+            if sim_merged:
+                break
+
+    sup_gap_merged = True
+    while sup_gap_merged:
+        sup_gap_merged = False
+        for i, a in enumerate(regions):
+            if a.style != "inline" or len(a.glyph_ids) > 4:
+                continue
+            a_gs = [glyph_by_id[gid] for gid in a.glyph_ids if gid in glyph_by_id]
+            if not a_gs or max(g.size for g in a_gs) >= 0.85 * body_for_ss:
+                continue
+            for j, b in enumerate(regions):
+                if i == j or b.style != "inline":
+                    continue
+                gap_x = a.bbox[0] - b.bbox[2]
+                dy_y = a.reps_y - b.reps_y
+                if -0.2 <= gap_x <= 0.35 * body_for_ss and 0.1 < dy_y <= 0.65 * body_for_ss:
+                    b_gs = [glyph_by_id[gid] for gid in b.glyph_ids if gid in glyph_by_id]
+                    b_nonacc = [g for g in b_gs if not _is_accent_glyph(g)]
+                    if not b_nonacc:
+                        continue
+                    b_last = max(b_nonacc, key=lambda g: g.x)
+                    if not ((b_last.unicode or "").isalnum() or (b_last.unicode or "") in ")]}|′'"):
+                        continue
+                    pack = sorted(b_gs + a_gs, key=lambda g: g.x)
+                    ub = BBox.union([g.bbox for g in pack])
+                    rs = [ru for ru in page.rules if ub.x0 - 0.5 <= ru.bbox.cx <= ub.x1 + 0.5 and ub.y0 - 2.0 <= ru.bbox.cy <= ub.y1 + 2.0]
+                    late, conf, st, sp, unres, unk = _parse_and_build(page, pack, rs, Style.TEXT)
+                    if late:
+                        b.glyph_ids = [g.id for g in pack]
+                        b.bbox = tuple(ub.as_list())
+                        b.latex = late
+                        b.confidence = conf; b.structural_confidence = st; b.spacing_confidence = sp
+                        b.unresolved = unres; b.unknown_nodes = unk
+                        b.reps_y = _pick_rep_y(pack, b.reps_y)
+                        b.reps_x = float(ub.x0)
+                        del regions[i]
+                        sup_gap_merged = True
+                        break
+            if sup_gap_merged:
                 break
 
     for i, r in enumerate(regions):
