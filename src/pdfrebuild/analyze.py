@@ -1633,16 +1633,16 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
     # existing layout calibration then pins each line's own x0/baseline.
     display_split: list[Region] = []
     for r in regions:
+        gs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+        has_cmex_d = any((g.font.base_name or "").startswith("CMEX")
+                         and (g.unicode or "") in "()[]{}|" for g in gs)
         if (r.style == "display" and r.latex.lstrip().startswith(r"\begin{matrix}")
-                and "\\mathrm{if}" in r.latex and "\\mathrm{then}" in r.latex):
-            gs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
-            if not gs:
-                continue
+                and gs and not has_cmex_d):
             maxsize = max(g.size for g in gs)
             big = [g for g in gs if g.size >= 0.85 * maxsize]
             baselines: list[float] = []
             for g in sorted(big, key=lambda g: -g.y):
-                if not baselines or abs(g.y - baselines[-1]) > 1.0:
+                if not baselines or abs(g.y - baselines[-1]) > 0.7 * maxsize:
                     baselines.append(float(g.y))
             if len(baselines) < 2:
                 display_split.append(r)
@@ -2112,10 +2112,10 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     count=1,
                 )
 
-    # An inline matrix whose entries are script-sized (e.g. 8pt 2x2 matrix inside
+    # A matrix whose entries are script-sized (e.g. 8pt 2x2 matrix inside
     # set-builder notation) is a \begin{smallmatrix}, not a 12pt \begin{matrix}.
     for r in regions:
-        if r.style != "inline" or r"\begin{matrix}" not in r.latex:
+        if r.style not in ("inline", "display") or r"\begin{matrix}" not in r.latex:
             continue
         rgs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
         cmex_open = [g for g in rgs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") in "([{"]
@@ -2184,6 +2184,88 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             idx_v = r.latex.find(r"\vert")
             repl_v = r"\bigm\vert" if r.latex[:idx_v].strip() else r"\big\vert"
             r.latex = r.latex[:idx_v] + repl_v + r.latex[idx_v + 5:]
+        # Labeled short arrows in exact sequences (e.g. -\to i -> \xrightarrow{i}).
+        if r"\to" in r.latex and "-" in r.latex:
+            arrows = [g for g in rgs if (g.unicode or "") == "→"]
+            minuses = [g for g in rgs if (g.unicode or "") in ("-", "−")]
+            for ga in arrows:
+                if not any(abs(gm.x - ga.x) <= 2.5 and abs(gm.y - ga.y) <= 1.0 for gm in minuses):
+                    continue
+                lbls = [g for g in rgs
+                        if g.size < 0.85 * body_for_ss
+                        and (g.unicode or "").isalnum()
+                        and ga.x - 2.0 <= g.x <= ga.x + 12.0
+                        and 4.0 <= g.y - ga.y <= 10.0]
+                if len(lbls) == 1:
+                    ch = lbls[0].unicode
+                    r.latex = re.sub(
+                        r"-\s*\\to(?:\s*\\mskip\s+-?[0-9.]+\s*mu)?\s*" + re.escape(ch) + r"(?![A-Za-z0-9_])",
+                        r"\\xrightarrow{" + ch + "}",
+                        r.latex,
+                        count=1,
+                    )
+        # Replace \left( \sum\limits ... \right) with \Bigl( ... \Bigr) when the
+        # measured original CMEX '(' sits <= 12pt above baseline (~9.7pt, not 20.5pt).
+        if (r.style == "display" and r"\left(" in r.latex
+                and (r"\sum\limits" in r.latex or r"\prod\limits" in r.latex)):
+            cmex_lp = [g for g in rgs
+                       if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "("]
+            if cmex_lp and max(g.y - r.reps_y for g in cmex_lp) <= 12.0:
+                is_big1 = max(g.y - r.reps_y for g in cmex_lp) <= 10.2
+                delim_cmd = r"\\bigl" if is_big1 else r"\\Bigl"
+                close_cmd = r"\\bigr" if is_big1 else r"\\Bigr"
+                r.latex = re.sub(
+                    r"\\left\(\s*((?:(?!\\left\(|\\frac|\\begin\{matrix\}).)*?\\(?:sum|prod)\\limits.*?)\s*\\right\)",
+                    delim_cmd + r"(\1" + close_cmd + ")",
+                    r.latex,
+                    flags=re.DOTALL,
+                )
+        # Restore script-sized \times superscript inside \mathbb{F}_p^{\times}
+        # when pdfmath parsed the 6pt \times as a 12pt binary operator.
+        if r"\mathbb{F}" in r.latex and r"\times" in r.latex:
+            if any((g.unicode or "") == "×" and g.size < 0.62 * body_for_ss for g in rgs):
+                r.latex = re.sub(
+                    r"(\\mathbb\{F\}_\{[A-Za-z0-9]+\})\s*\\times\b",
+                    r"\1^{\\times}",
+                    r.latex,
+                )
+                r.latex = re.sub(
+                    r"(\\mathbb\{F\}_\{[A-Za-z0-9]+\})(\s*\})\s*\\times\b",
+                    r"\1^{\\times}\2",
+                    r.latex,
+                )
+        # Re-apply \scriptstyle wrapper for small-glyph regions merged after the
+        # first pass (e.g. "n k" exponent left outside its display base).
+        if (r.style != "display" and r.latex
+                and not r.latex.startswith((r"\scriptstyle", r"\scriptscriptstyle"))
+                and r"\frac" not in r.latex and r"\binom" not in r.latex
+                and r"\begin{" not in r.latex):
+            if rgs and max(g.size for g in rgs) < 0.85 * body_for_ss:
+                cmd = (r"\scriptscriptstyle " if max(g.size for g in rgs) < 0.55 * body_for_ss
+                       else r"\scriptstyle ")
+                r.latex = cmd + (r.latex if len(r.glyph_ids) == 1 else "{" + r.latex + "}")
+        # Restore dropped \underline{u} marks in polynomial/power series formulas
+        # when a short rule sits directly beneath a single letter in the region.
+        short_bars = [ru for ru in page.rules
+                      if ru.bbox.height <= 1.5 and 2.5 <= ru.bbox.width <= 12.0
+                      and r.bbox[0] - 1.5 <= ru.bbox.cx <= r.bbox[2] + 1.5
+                      and r.bbox[1] - 2.5 <= ru.bbox.cy <= r.bbox[3] + 2.5]
+        if short_bars and len(short_bars) > r.latex.count(r"\underline{"):
+            for ru in short_bars:
+                cands = [g for g in rgs
+                         if (g.unicode or "").isalpha()
+                         and 0.3 <= g.y - ru.bbox.cy <= 3.0
+                         and abs(g.x - ru.bbox.x0) <= 2.0
+                         and abs((g.x + g.width) - ru.bbox.x1) <= 2.5]
+                if len(cands) == 1:
+                    cg = cands[0]
+                    ch = cg.unicode
+                    if cg.size < 0.7 * body_for_ss:
+                        r.latex = re.sub(r"\^\{\s*" + re.escape(ch) + r"\s*\}",
+                                         r"^{\\underline{" + ch + "}}", r.latex, count=1)
+                    elif re.search(r"\(\s*" + re.escape(ch) + r"\s*\)", r.latex):
+                        r.latex = re.sub(r"\(\s*" + re.escape(ch) + r"\s*\)",
+                                         r"( \\underline{" + ch + "} )", r.latex, count=1)
 
     for i, r in enumerate(regions):
         r.id = i
