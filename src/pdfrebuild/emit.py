@@ -119,6 +119,59 @@ def _item_edges(item: Any) -> tuple[float, float]:
 KEEP_MSKIP_REGIONS: set[tuple[int, int]] = set()
 
 
+_OP_EDGE_RE = re.compile(r"(?:[+\-=,<>\[\](]|\\to|\\equiv|\\in|\\le|\\ge|\\ne|\\neq|\\Vert|\|)\s*$")
+_OP_HEAD_RE = re.compile(r"^\s*(?:[+\-=,<>\])]|\\to\b|\\equiv\b|\\in\b|\\le\b|\\ge\b|\\ne\b|\\neq\b|\\Vert\b|\|)")
+
+
+def restore_matrix_ampersands(latex: str) -> str:
+    """Turn column-separating \\mskip glue inside (small)matrix rows into '&'.
+
+    pdfmath often records the column spacing inside a 2x2 inline matrix such
+    as ``0 \\mskip 5.193mu 0 \\\\ a \\mskip 4.999mu 0`` as \\mskip instead of
+    '&'.  When normalise_math_latex drops \\mskip, the two columns collapse into
+    '0 0'.  Restore '&' before dropping \\mskip when no '&' is present on the
+    row and the glue is not adjacent to a binary/relation operator.
+    """
+    if "matrix}" not in latex or r"\mskip" not in latex:
+        return latex
+
+    def _fix_block(m: re.Match[str]) -> str:
+        env, body = m.group(1), m.group(2)
+        rows = body.split(r"\\")
+        fixed_rows: list[str] = []
+        for row in rows:
+            if "&" in row or r"\mskip" not in row:
+                fixed_rows.append(row)
+                continue
+
+            def _rep(gm: re.Match[str]) -> str:
+                try:
+                    val = float(gm.group(1))
+                except ValueError:
+                    return gm.group(0)
+                if val < 3.5:
+                    return gm.group(0)
+                before = row[:gm.start()]
+                after = row[gm.end():]
+                if not before.strip() or not after.strip():
+                    return gm.group(0)
+                if _OP_EDGE_RE.search(before) or _OP_HEAD_RE.match(after):
+                    return gm.group(0)
+                return " & "
+
+            fixed_rows.append(
+                re.sub(r"\s*\\mskip\s+([0-9.]+)\s*mu\s*", _rep, row)
+            )
+        return f"\\begin{{{env}}}" + r"\\".join(fixed_rows) + f"\\end{{{env}}}"
+
+    return re.sub(
+        r"\\begin\{((?:small)?matrix)\}((?:(?!\\begin\{).)*?)\\end\{\1\}",
+        _fix_block,
+        latex,
+        flags=re.DOTALL,
+    )
+
+
 def normalise_math_latex(latex: str) -> str:
     """Drop pdfmath's explicit ``\\mskip`` glues.
 
@@ -129,6 +182,7 @@ def normalise_math_latex(latex: str) -> str:
     the real math glue instead.  (Verified empirically on the test lecture;
     any damage would show up in the roundtrip report.)
     """
+    latex = restore_matrix_ampersands(latex)
     def _drop_mskip(m):
         before = latex[:m.start()].rstrip()
         # A space immediately after a quotient slash is not reconstructed by

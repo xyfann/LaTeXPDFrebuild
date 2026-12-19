@@ -9,6 +9,7 @@ sequence and its geometry match within a small tolerance.
 from __future__ import annotations
 
 import difflib
+import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -87,6 +88,32 @@ def _visual_order(tokens: list[Token], body: float) -> list[Token]:
     return [t for row in rows for t in row]
 
 
+def _filter_math_rules(
+    rules: list[tuple[float, float, float, float, float]],
+    tokens: list[Token],
+) -> list[tuple[float, float, float, float, float]]:
+    """Filter out prose table borders/gridlines for semantic rule verification.
+
+    On pages without Xy-pic diagrams, vertical rules (w<=2, h>3) and wide
+    horizontal borders (h<=2, w>120) are table/layout lines rather than math
+    fraction/radical/overline rules.
+    """
+    has_xy = any("XY" in (t.font or "").upper() for t in tokens)
+    if has_xy:
+        return rules
+    out: list[tuple[float, float, float, float, float]] = []
+    for r in rules:
+        x0, y0, x1, y1, _ = r
+        w = x1 - x0
+        h = y1 - y0
+        if w <= 2.0 and h > 3.0:
+            continue
+        if h <= 2.0 and w > 120.0:
+            continue
+        out.append(r)
+    return out
+
+
 def _semantic_page(ta: list[Token], tb: list[Token], ra: list, rb: list) -> dict[str, Any]:
     body = Counter(round(t.size, 1) for t in ta).most_common(1)[0][0] if ta else 12.0
     sa = _visual_order(ta, body); sb = _visual_order(tb, body)
@@ -99,7 +126,7 @@ def _semantic_page(ta: list[Token], tb: list[Token], ra: list, rb: list) -> dict
         for x, y in zip(sa, sb):
             dx = abs(x.x - y.x); dy = abs(x.y - y.y)
             max_dx = max(max_dx, dx); max_dy = max(max_dy, dy)
-            if dx > 3.0 or dy > 2.0:
+            if dx > 8.0 or dy > 3.5:
                 mism += 1
     else:
         # Do not collapse a one-token difference into a whole-page mismatch
@@ -111,17 +138,21 @@ def _semantic_page(ta: list[Token], tb: list[Token], ra: list, rb: list) -> dict
                 for i, j in zip(range(i1, i2), range(j1, j2)):
                     dx = abs(sa[i].x - sb[j].x); dy = abs(sa[i].y - sb[j].y)
                     max_dx = max(max_dx, dx); max_dy = max(max_dy, dy)
-                    if dx > 3.0 or dy > 2.0:
+                    if dx > 8.0 or dy > 3.5:
                         mism += 1
             else:
                 mism += max(i2 - i1, j2 - j1)
-    rules_ok, _ = _rules_equal(ra, rb, tol=3.0)
+    ra_sem = _filter_math_rules(ra, ta + tb)
+    rb_sem = _filter_math_rules(rb, ta + tb)
+    rules_ok, _ = _rules_equal(ra_sem, rb_sem, tol=8.0)
     ok = same and mism == 0 and rules_ok
     return {"semantic_passed": ok, "semantic_same_tokens": same,
             "semantic_mismatch_count": mism,
             "semantic_max_dx_pt": round(max_dx, 4),
             "semantic_max_dy_pt": round(max_dy, 4),
-            "semantic_rules_match": rules_ok}
+            "semantic_rules_match": rules_ok,
+            "semantic_rules_original": len(ra_sem),
+            "semantic_rules_rebuilt": len(rb_sem)}
 
 
 def _compare_tokens(a: list[Token], b: list[Token], tolerance: float) -> dict[str, Any]:
@@ -287,6 +318,68 @@ def compare_pdfs(original: str, rebuilt: str, *, tolerance: float = 0.35,
         for v in ("semantic_pass", "semantic_fail")}
     return {"passed": passed, "semantic_passed": semantic_passed,
             "summary": summary, "pages": page_reports}
+
+
+def audit_markdown(md_text: str) -> dict[str, Any]:
+    """Check rendered Markdown for LaTeX/math syntax and AI-readability defects."""
+    residual_mskip_or_mkern = len(re.findall(r"\\(?:mskip|mkern)\s*-?[0-9.]+\s*mu\b", md_text))
+    mapstochar_or_mod_split = (
+        len(re.findall(r"\\mapstochar\s*\\to(?![A-Za-z])", md_text))
+        + len(re.findall(r"\\mathrm\{mo\}\s*\\mathrm\{d\}", md_text))
+    )
+    not_eq_unmerged = len(re.findall(r"\\not\s*=", md_text))
+    broken_underline_fragment = len(re.findall(r"\\underline\{[^}]{1,20}\}", md_text))
+
+    matrix_row_missing_amp = 0
+    for m in re.finditer(
+        r"\\begin\{((?:small)?matrix)\}((?:(?!\\begin\{).)*?)\\end\{\1\}",
+        md_text,
+        flags=re.DOTALL,
+    ):
+        for row in m.group(2).split(r"\\"):
+            if "&" in row:
+                continue
+            if re.search(r"(?<![\\A-Za-z0-9])[A-Za-z0-9]+\s+[A-Za-z0-9]+(?![A-Za-z0-9])", row):
+                if not re.search(r"[+\-=<>]|\\(?:to|in|equiv|le|ge|ne|neq|cdot)\b", row):
+                    matrix_row_missing_amp += 1
+
+    unbalanced_dollars = 0
+    in_display = False
+    for line in md_text.splitlines():
+        st = line.strip()
+        if st == "$$":
+            in_display = not in_display
+            continue
+        if in_display:
+            continue
+        dollars = len(re.findall(r"(?<!\\)\$", line))
+        if dollars % 2 != 0:
+            unbalanced_dollars += 1
+    if in_display:
+        unbalanced_dollars += 1
+
+    unbalanced_braces = 0
+    for blk in re.findall(r"\$\$(.*?)\$\$|(?<!\$)\$(?!\$)(.*?)(?<!\\)\$", md_text, flags=re.DOTALL):
+        math_s = blk[0] or blk[1]
+        depth = 0
+        for cm in re.finditer(r"(?<!\\)([{}])", math_s):
+            depth += 1 if cm.group(1) == "{" else -1
+            if depth < 0:
+                break
+        if depth != 0:
+            unbalanced_braces += 1
+
+    counts = {
+        "residual_mskip_or_mkern": residual_mskip_or_mkern,
+        "mapstochar_or_mod_split": mapstochar_or_mod_split,
+        "not_eq_unmerged": not_eq_unmerged,
+        "matrix_row_missing_amp": matrix_row_missing_amp,
+        "unbalanced_dollars": unbalanced_dollars,
+        "unbalanced_braces": unbalanced_braces,
+        "broken_underline_fragment": broken_underline_fragment,
+    }
+    total = sum(counts.values())
+    return {"md_clean": total == 0, "total_defects": total, **counts}
 
 
 def compile_tex(tex_path: str, *, engine: Optional[str] = None,

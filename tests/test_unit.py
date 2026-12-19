@@ -4,9 +4,13 @@ from pathlib import Path
 
 import pymupdf as fitz
 
+from types import SimpleNamespace
+from pdfrebuild.analyze import Region
 from pdfrebuild.diagram import _direction
 from pdfrebuild.document import NotLatexGeneratedError, _is_latex_generated, inspect_pdf
-from pdfrebuild.emit import normalise_math_latex
+from pdfrebuild.emit import normalise_math_latex, restore_matrix_ampersands
+from pdfrebuild.markdown import _md_row, markdown_math
+from pdfrebuild.verify import Token, _filter_math_rules, audit_markdown
 
 
 class UnitTests(unittest.TestCase):
@@ -49,7 +53,57 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(_direction(1, 1), "dr")
         self.assertEqual(_direction(-1, 1), "ur")
 
+    def test_filter_math_rules_ignores_table_borders_only(self):
+        body_tok = [Token(text="R", font="CMMI12", size=12.0, x=100.0, y=500.0)]
+        table_rules = [
+            (205.4, 490.3, 205.8, 504.3, 0.4),   # vertical table rule
+            (205.6, 504.3, 398.9, 504.7, 0.4),   # wide horizontal table rule
+            (180.0, 420.0, 205.0, 420.5, 0.4),   # genuine short fraction bar
+        ]
+        kept = _filter_math_rules(table_rules, body_tok)
+        self.assertEqual(kept, [(180.0, 420.0, 205.0, 420.5, 0.4)])
+        xy_tok = [Token(text="", font="XYCMAT-Medium", size=10.0, x=200.0, y=500.0)]
+        self.assertEqual(_filter_math_rules(table_rules, xy_tok), table_rules)
+
+    def test_restore_matrix_ampersands_and_markdown_math(self):
+        raw = r"\lbrace \bigl(\begin{smallmatrix} 0 \mskip 5.193mu 0 \\ a \mskip 4.999mu 0 \end{smallmatrix}\bigr) \vert a \in K \rbrace"
+        restored = restore_matrix_ampersands(raw)
+        self.assertIn("0 & 0", restored)
+        self.assertIn("a & 0", restored)
+        # Do not insert & beside binary operators
+        self.assertEqual(restore_matrix_ampersands(r"\begin{matrix} a \mskip 4.5mu + b \end{matrix}"),
+                         r"\begin{matrix} a \mskip 4.5mu + b \end{matrix}")
+        self.assertEqual(markdown_math(r"R / \mskip 3.0mu \ker(\sigma) \mapstochar \to R' \not = 0"),
+                         r"R / \ker(\sigma) \mapsto R' \neq 0")
+        self.assertEqual(markdown_math(r"m \equiv 1 (\mathrm{mo} \mathrm{d} 4)"),
+                         r"m \equiv 1 (\mathrm{mod} 4)")
+
+    def test_md_row_coalesces_adjacent_math_only(self):
+        r1 = Region(id=1, page=1, style="inline", bbox=(10.0, 100.0, 22.0, 110.0),
+                    glyph_ids=[], latex="R_{1}", confidence=1.0, structural_confidence=1.0,
+                    spacing_confidence=1.0, reps_y=100.0, reps_x=10.0)
+        r2 = Region(id=2, page=1, style="inline", bbox=(25.0, 100.0, 34.0, 110.0),
+                    glyph_ids=[], latex="=", confidence=1.0, structural_confidence=1.0,
+                    spacing_confidence=1.0, reps_y=100.0, reps_x=25.0)
+        r3 = Region(id=3, page=1, style="inline", bbox=(37.0, 100.0, 65.0, 110.0),
+                    glyph_ids=[], latex=r"\mathrm{M}_{2}(K)", confidence=1.0,
+                    structural_confidence=1.0, spacing_confidence=1.0, reps_y=100.0, reps_x=37.0)
+        row = SimpleNamespace(baseline=100.0, items=[r1, r2, r3])
+        self.assertEqual(_md_row(row, 12.0), r"$R_{1} = \mathrm{M}_{2}(K)$")
+        r_far = Region(id=4, page=1, style="inline", bbox=(120.0, 100.0, 130.0, 110.0),
+                       glyph_ids=[], latex="S", confidence=1.0, structural_confidence=1.0,
+                       spacing_confidence=1.0, reps_y=100.0, reps_x=120.0)
+        row_far = SimpleNamespace(baseline=100.0, items=[r1, r_far])
+        self.assertEqual(_md_row(row_far, 12.0), r"$R_{1}$ $S$")
+
+    def test_audit_markdown(self):
+        clean = audit_markdown("# Title\n\nLet $x \\mapsto y \\neq 0$ and $\\bigl(\\begin{smallmatrix} 0 & 0 \\\\ a & 0 \\end{smallmatrix}\\bigr)$.\n")
+        self.assertTrue(clean["md_clean"])
+        self.assertEqual(clean["total_defects"], 0)
+        dirty = audit_markdown("Bad $a \\mskip 3.0mu b \\mapstochar \\to c \\not = d$ and $\\begin{smallmatrix} 0 0 \\\\ a 0 \\end{smallmatrix}$.\n")
+        self.assertFalse(dirty["md_clean"])
+        self.assertGreaterEqual(dirty["total_defects"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()
-

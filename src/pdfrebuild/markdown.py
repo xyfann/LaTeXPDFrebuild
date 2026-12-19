@@ -12,7 +12,7 @@ import re
 from typing import Any, Optional
 
 from .analyze import PageAnalysis, Region
-from .emit import _item_edges, normalise_math_latex
+from .emit import _item_edges, normalise_math_latex, restore_matrix_ampersands
 
 THEOREM_RE = re.compile(
     r"^(Definition|Theorem|Lemma|Proposition|Corollary|Example|Remark|"
@@ -29,6 +29,18 @@ def _md_escape(text: str) -> str:
     return "".join(_MD_ESCAPES.get(ch, ch) for ch in text)
 
 
+def markdown_math(latex: str) -> str:
+    """Normalise math LaTeX specifically for clean Markdown/AI/KaTeX rendering."""
+    s = normalise_math_latex(restore_matrix_ampersands(latex.strip()))
+    # Remove any remaining TeX glue (\mskip after '/', \mkern after \notin).
+    s = re.sub(r"\\(?:mskip|mkern)\s*-?[0-9.]+\s*mu\s*", " ", s)
+    s = re.sub(r"\\mapstochar\s*\\to(?![A-Za-z])", r"\\mapsto", s)
+    s = re.sub(r"\\not\s*=", r"\\neq", s)
+    s = re.sub(r"\\mathrm\{mo\}\s*\\mathrm\{d\}", r"\\mathrm{mod}", s)
+    s = re.sub(r"(\\text(?:it)?\{[^}]*?[A-Za-z])\}(?=[A-Za-z\\])", r"\1 }", s)
+    return " ".join(s.split())
+
+
 def _row_size_ref(row, body_size: float) -> float:
     sizes = [float(it.size) for it in row.items
              if not isinstance(it, Region) and getattr(it, "size", 0)]
@@ -39,20 +51,46 @@ def _row_size_ref(row, body_size: float) -> float:
 
 
 def _md_row(row, body_size: float) -> str:
-    """A visual row as Markdown, with inline math in $...$."""
-    threshold = max(1.2, 0.14 * _row_size_ref(row, body_size))
+    """A visual row as Markdown, coalescing adjacent inline math into $...$."""
+    ref_size = _row_size_ref(row, body_size)
+    threshold = max(1.2, 0.14 * ref_size)
+    merge_gap = 1.5 * ref_size
     out: list[str] = []
     prev_end: Optional[float] = None
+    math_parts: list[str] = []
+    math_end: Optional[float] = None
+    math_had_space_before = False
+
+    def _flush_math() -> None:
+        nonlocal math_parts, math_end, math_had_space_before
+        if not math_parts:
+            return
+        if math_had_space_before:
+            out.append(" ")
+        out.append("$" + " ".join(p for p in math_parts if p) + "$")
+        math_parts = []
+        math_end = None
+        math_had_space_before = False
+
     for it in row.items:
         x0, x1 = _item_edges(it)
-        if prev_end is not None and x0 - prev_end > threshold:
-            out.append(" ")
         if isinstance(it, Region):
-            latex = normalise_math_latex(it.latex.strip())
-            out.append("$" + latex + "$")
+            m_txt = markdown_math(it.latex)
+            if math_parts and math_end is not None and x0 - math_end <= merge_gap:
+                math_parts.append(m_txt)
+                math_end = max(math_end, x1)
+            else:
+                _flush_math()
+                math_had_space_before = (prev_end is not None and x0 - prev_end > threshold)
+                math_parts = [m_txt]
+                math_end = x1
         else:
+            _flush_math()
+            if prev_end is not None and x0 - prev_end > threshold:
+                out.append(" ")
             out.append(_md_escape(it.unicode or ""))
         prev_end = x1
+    _flush_math()
     return "".join(out).replace("  ", " ").strip()
 
 
@@ -133,7 +171,7 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
             if display is not None:
                 flush()
                 prev = None
-                latex = normalise_math_latex(display.latex.strip())
+                latex = markdown_math(display.latex)
                 blocks.append("$$\n" + latex + "\n$$")
                 first_body = False
                 continue

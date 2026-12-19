@@ -16,7 +16,7 @@ from .analyze import PageAnalysis, analyze_page
 from .calibrate import CalibrationError, calibrate_layout
 from .emit import LayoutMetrics, initial_fit, infer_metrics, render_document_latex
 from .markdown import render_markdown
-from .verify import compare_pdfs, compile_tex
+from .verify import audit_markdown, compare_pdfs, compile_tex
 from .ir import IR_SCHEMA, build_ir, ir_summary
 
 
@@ -242,6 +242,9 @@ def convert_pdf(pdf: str | Path, outdir: str | Path, *,
     md_path.write_text(md_text, encoding="utf-8")
 
     report = conversion_report(analyses, metrics, md, src)
+    md_audit = audit_markdown(md_text)
+    report["markdown_audit"] = md_audit
+    report["summary"]["md_defects"] = md_audit["total_defects"]
     ir = build_ir(analyses)
     ir_path = out / (stem + ".ir.json")
     ir_path.write_text(json.dumps(ir, ensure_ascii=False), encoding="utf-8")
