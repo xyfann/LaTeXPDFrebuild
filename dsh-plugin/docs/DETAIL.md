@@ -1,26 +1,26 @@
-# pdfrebuild — LaTeX-generated PDF → LaTeX
+# LaTeXPDFrebuild — LaTeX-generated PDF → LaTeX
 
-`pdfrebuild` deterministically reverses a **LaTeX-generated born-digital PDF**
+`latexpdfrebuild` deterministically reverses a **LaTeX-generated born-digital PDF**
 into readable LaTeX / Markdown and proves the result by recompiling it.
 
 **Scope:** only PDFs whose producer is a TeX engine (`pdfTeX`, `XeTeX`,
 `LuaTeX`, `dvipdfmx`). Scans, Word exports, browser prints and other arbitrary
-PDFs are not supported; `pdf2tex_inspect` rejects them.
+PDFs are not supported; `latexpdfrebuild_inspect` rejects them.
 
 ## Tools
 
 | tool | purpose |
 |---|---|
-| `pdf2tex_inspect` | print producer/creator, page count and the LaTeX scope check |
-| `pdf2tex_convert` | convert a PDF file or directory → `.tex`, `.md`, `.report.json`, `.verify.pdf` |
-| `pdf2tex_verify` | compare an original and rebuilt PDF glyph-by-glyph, page-by-page |
+| `latexpdfrebuild_inspect` | print producer/creator, page count and the LaTeX scope check |
+| `latexpdfrebuild_convert` | convert a PDF file or directory → `.tex`, `.md`, `.report.json`, `.verify.pdf` |
+| `latexpdfrebuild_verify` | compare an original and rebuilt PDF glyph-by-glyph, page-by-page |
 
-All three shell out to the standalone Python package (`pdfrebuild`). Nothing
+All three shell out to the standalone Python package (`latexpdfrebuild`). Nothing
 here is a vision/OCR or LLM step.
 
 ## Requirements
 
-- Python ≥ 3.10 with the `pdfrebuild` package (this repository, `pip install -e .`)
+- Python ≥ 3.10 with the `latexpdfrebuild` package (this repository, `pip install -e .`)
 - TeX Live (`pdflatex` and/or `xelatex`; `xy` package for Xy-pic diagrams)
 - `pdfmath==0.1.0` (a dependency of the Python package)
 
@@ -37,4 +37,3 @@ in the profile patch.
 - v0.1 supports text, inline/display math, fractions, scripts, large operators,
   matrices, delimiters, accents and simple Xy-pic triangle diagrams. It is not a
   proof of coverage for every LaTeX package.
-

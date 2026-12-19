@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pdfrebuild"
+name = "latexpdfrebuild"
 version = "0.2.32"
 description = "Rebuild LaTeX from TeX-generated PDF display lists (math-heavy documents)."
 readme = "README.md"
@@ -22,8 +22,9 @@ dependencies = [
 ]
 
 [project.scripts]
-pdfrebuild = "pdfrebuild.cli:main"
-latexpdf2tex = "pdfrebuild.cli:main"
+latexpdfrebuild = "latexpdfrebuild.cli:main"
+pdfrebuild = "latexpdfrebuild.cli:main"
+latexpdf2tex = "latexpdfrebuild.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pdfrebuild.document import convert_pdf
+from latexpdfrebuild.document import convert_pdf
 
 TIKZ_TEX = r"""
 \documentclass[12pt]{article}
@@ -63,4 +63,3 @@ class TikzUnsupportedProbe(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

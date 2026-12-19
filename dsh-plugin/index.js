@@ -1,5 +1,5 @@
 /**
- * Thin DeepSeek Harness Host plugin for pdfrebuild.
+ * Thin DeepSeek Harness Host plugin for LaTeXPDFrebuild (latexpdfrebuild).
  *
  * It owns no conversion logic: every tool shells out to the standalone
  * Python package's CLI.  Only LaTeX-generated born-digital PDFs are accepted
@@ -26,13 +26,13 @@ function runEngine(python, args, signal) {
     }
     let child
     try {
-      child = spawn(python, ['-X', 'utf8', '-m', 'pdfrebuild', ...args], {
+      child = spawn(python, ['-X', 'utf8', '-m', 'latexpdfrebuild', ...args], {
         env,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       })
     } catch (err) {
-      reject(new Error(`pdfrebuild: cannot start ${python}: ${err.message}`))
+      reject(new Error(`latexpdfrebuild: cannot start ${python}: ${err.message}`))
       return
     }
     let stdout = ''
@@ -41,7 +41,7 @@ function runEngine(python, args, signal) {
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk) => { stdout += chunk })
     child.stderr.on('data', (chunk) => { stderr += chunk })
-    child.on('error', (err) => reject(new Error(`pdfrebuild: ${err.message}. Is Python available as "${python}"?`)))
+    child.on('error', (err) => reject(new Error(`latexpdfrebuild: ${err.message}. Is Python available as "${python}"?`)))
     child.on('close', (code, sig) => {
       resolve({ code, signal: sig, stdout, stderr })
     })
@@ -56,7 +56,7 @@ async function engineText(python, args, signal) {
   const r = await runEngine(python, args, signal)
   const text = [r.stdout.trim(), r.stderr.trim()].filter(Boolean).join('\n')
   if (r.code !== 0) {
-    throw new Error(text || `pdfrebuild exited with code ${r.code}`)
+      throw new Error(text || `latexpdfrebuild exited with code ${r.code}`)
   }
   return text
 }
@@ -70,9 +70,9 @@ export function apply(ctx, config = {}) {
   const python = (config && typeof config.python === 'string' && config.python.trim()) || 'python'
 
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'pdf2tex_inspect',
+    name: 'latexpdfrebuild_inspect',
     description:
-      'Inspect a PDF for pdfrebuild: reports producer/creator, page count and whether it is a ' +
+      'Inspect a PDF for latexpdfrebuild: reports producer/creator, page count and whether it is a ' +
       'LaTeX-generated born-digital PDF. Rejects non-LaTeX PDFs; this converter is not a general ' +
       'PDF/OCR tool.',
     parameters: {
@@ -86,7 +86,7 @@ export function apply(ctx, config = {}) {
   })))
 
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'pdf2tex_convert',
+    name: 'latexpdfrebuild_convert',
     description:
       'Convert a LaTeX-generated born-digital PDF (or a directory of them) to a compilable .tex, ' +
       'readable Markdown with $...$ math, a .report.json and a recompiled .verify.pdf. Only LaTeX ' +
@@ -94,7 +94,7 @@ export function apply(ctx, config = {}) {
       'failed roundtrip exits non-zero and reports page-level differences.',
     parameters: {
       input: { type: 'string', required: true, description: 'PDF file or directory path.' },
-      outDir: { type: 'string', description: 'Output directory (default: <input stem>_pdfrebuild beside the PDF).' },
+      outDir: { type: 'string', description: 'Output directory (default: <input stem>_latexpdfrebuild beside the PDF).' },
       name: { type: 'string', description: 'Output file stem (single-file input only).' },
       tolerance: { type: 'number', description: 'Roundtrip displacement tolerance in TeX points (default 1.75).' },
       engine: { type: 'string', enum: ['pdflatex', 'xelatex', 'lualatex'], description: 'Override the TeX engine.' },
@@ -113,9 +113,9 @@ export function apply(ctx, config = {}) {
   })))
 
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'pdf2tex_verify',
+    name: 'latexpdfrebuild_verify',
     description:
-      'Compare an original LaTeX-generated PDF with a rebuilt PDF produced by pdfrebuild: page ' +
+      'Compare an original LaTeX-generated PDF with a rebuilt PDF produced by latexpdfrebuild: page ' +
       'size/count, glyph character/font/size/baseline positions and rules. Returns a JSON summary.',
     parameters: {
       original: { type: 'string', required: true, description: 'Original PDF path.' },
@@ -132,4 +132,3 @@ export function apply(ctx, config = {}) {
     },
   })))
 }
-

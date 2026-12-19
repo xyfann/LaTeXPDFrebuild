@@ -9,8 +9,8 @@ pdfTeX-1.40.27, 12 pt Computer Modern).
 
 ```powershell
 $env:PYTHONPATH = "src"
-python -X utf8 -m pdfrebuild inspect "testdata\Lecture 1-Preliminaries.pdf"
-python -X utf8 -m pdfrebuild convert "testdata\Lecture 1-Preliminaries.pdf" `
+python -X utf8 -m latexpdfrebuild inspect "testdata\Lecture 1-Preliminaries.pdf"
+python -X utf8 -m latexpdfrebuild convert "testdata\Lecture 1-Preliminaries.pdf" `
   --out "out\acceptance" --name "Lecture1"
 ```
 

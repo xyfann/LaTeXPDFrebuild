@@ -1,8 +1,7 @@
 {
   "meta": {
-    "title": "LaTeX-PDF decompiler (pdfrebuild)",
+    "title": "LaTeX-PDF decompiler (LaTeXPDFrebuild)",
     "description": "Convert LaTeX-generated born-digital PDFs to LaTeX, Markdown and a roundtrip report. Only LaTeX-generated PDFs are supported — not arbitrary PDFs or scans.",
     "detail": "docs/DETAIL.md"
   }
 }
-

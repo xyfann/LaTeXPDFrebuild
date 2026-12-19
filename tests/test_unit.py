@@ -5,12 +5,12 @@ from pathlib import Path
 import pymupdf as fitz
 
 from types import SimpleNamespace
-from pdfrebuild.analyze import PageAnalysis, Region, Row, _map_ot_math_glyph, normalise_lm_unicodes
-from pdfrebuild.diagram import _direction
-from pdfrebuild.document import NotLatexGeneratedError, _is_latex_generated, inspect_pdf
-from pdfrebuild.emit import LayoutMetrics, normalise_math_latex, render_document_latex, restore_matrix_ampersands
-from pdfrebuild.markdown import _md_row, markdown_math, render_markdown
-from pdfrebuild.verify import Token, _filter_math_rules, audit_markdown
+from latexpdfrebuild.analyze import PageAnalysis, Region, Row, _map_ot_math_glyph, normalise_lm_unicodes
+from latexpdfrebuild.diagram import _direction
+from latexpdfrebuild.document import NotLatexGeneratedError, _is_latex_generated, inspect_pdf
+from latexpdfrebuild.emit import LayoutMetrics, normalise_math_latex, render_document_latex, restore_matrix_ampersands
+from latexpdfrebuild.markdown import _md_row, markdown_math, render_markdown
+from latexpdfrebuild.verify import Token, _filter_math_rules, audit_markdown
 
 
 class UnitTests(unittest.TestCase):

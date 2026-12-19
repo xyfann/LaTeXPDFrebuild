@@ -1,4 +1,4 @@
-"""pdfrebuild: reverse a LaTeX-generated PDF into LaTeX and Markdown.
+"""latexpdfrebuild: reverse a LaTeX-generated PDF into LaTeX and Markdown.
 
 Scope: born-digital PDFs whose producer is a TeX engine.  This is not a
 general-purpose PDF/OCR tool.

@@ -20,15 +20,18 @@ from .verify import audit_markdown, compare_pdfs, compile_tex
 from .ir import IR_SCHEMA, build_ir, ir_summary
 
 
-class LatexPdf2TexError(RuntimeError):
+class LaTeXPDFrebuildError(RuntimeError):
     """Base error for a conversion that cannot be completed honestly."""
 
 
-class NotLatexGeneratedError(LatexPdf2TexError):
+LatexPdf2TexError = LaTeXPDFrebuildError
+
+
+class NotLatexGeneratedError(LaTeXPDFrebuildError):
     """The input does not look like a LaTeX-generated born-digital PDF."""
 
 
-class CompileFailed(LatexPdf2TexError):
+class CompileFailed(LaTeXPDFrebuildError):
     pass
 
 
@@ -80,7 +83,7 @@ def inspect_pdf(pdf: str | Path) -> dict[str, Any]:
     ok, evidence = _is_latex_generated(md)
     if not ok:
         raise NotLatexGeneratedError(
-            "pdfrebuild only converts LaTeX-generated born-digital PDFs; " + evidence)
+            "latexpdfrebuild only converts LaTeX-generated born-digital PDFs; " + evidence)
     return {"path": str(path), **md, "latex_evidence": evidence,
             "suggested_engine": engine_for(md)}
 
@@ -91,9 +94,9 @@ def analyze_document(pdf: str | Path) -> tuple[list[PageAnalysis], LayoutMetrics
     ok, evidence = _is_latex_generated(md)
     if not ok:
         raise NotLatexGeneratedError(
-            "pdfrebuild only converts LaTeX-generated born-digital PDFs; " + evidence)
+            "latexpdfrebuild only converts LaTeX-generated born-digital PDFs; " + evidence)
     if md.get("encrypted"):
-        raise LatexPdf2TexError("encrypted PDFs are not supported")
+        raise LaTeXPDFrebuildError("encrypted PDFs are not supported")
     pages = list(extract_pages(str(path)))
     analyses = [analyze_page(p) for p in pages]
     _flag_vector_graphics(path, analyses)
@@ -180,7 +183,7 @@ def conversion_report(analyses: list[PageAnalysis], metrics: LayoutMetrics,
             "low_confidence_math_regions": low_conf,
         })
     return {
-        "tool": "pdfrebuild", "version": __version__,
+        "tool": "latexpdfrebuild", "version": __version__,
         "scope": "only LaTeX-generated born-digital PDFs; not a general PDF/OCR converter",
         "input": {"path": str(input_path), "page_count": md.get("page_count"),
                   "producer": md.get("producer"), "creator": md.get("creator")},

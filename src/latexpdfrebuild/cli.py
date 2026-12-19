@@ -1,4 +1,4 @@
-"""Command line interface for pdfrebuild."""
+"""Command line interface for latexpdfrebuild."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import __version__
-from .document import (CompileFailed, LatexPdf2TexError, convert_pdf,
+from .document import (CompileFailed, LaTeXPDFrebuildError, convert_pdf,
                        inspect_pdf)
 from .verify import compare_pdfs
 
@@ -60,7 +60,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
         return 2
     failed = 0
     for p in pdfs:
-        outdir = args.out or str(p.parent / (p.stem + "_pdfrebuild"))
+        outdir = args.out or str(p.parent / (p.stem + "_latexpdfrebuild"))
         try:
             report = convert_pdf(
                 p, outdir,
@@ -74,7 +74,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
             print(f"FAIL {p.name}: compilation failed: {exc}", file=sys.stderr)
             failed += 1
             continue
-        except LatexPdf2TexError as exc:
+        except LaTeXPDFrebuildError as exc:
             print(f"REJECTED {p.name}: {exc}", file=sys.stderr)
             failed += 1
             continue
@@ -108,7 +108,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="pdfrebuild",
+        prog="latexpdfrebuild",
         description=("Deterministically reverse a LaTeX-generated PDF into "
                      "LaTeX + Markdown + a report. LaTeX-generated born-digital "
                      "PDFs only; arbitrary PDFs / scans are rejected."))
@@ -147,4 +147,3 @@ def main(argv: Optional[list[str]] = None) -> int:
         return int(args.func(args))
     except KeyboardInterrupt:
         return 130
-
