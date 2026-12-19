@@ -558,11 +558,13 @@ def _split_on_intervening_prose(
     seg_sorted = sorted(seg, key=lambda g: g.x)
     sy0 = min(g.y for g in seg_sorted)
     sy1 = max(g.y + g.height for g in seg_sorted)
+    has_cmex_seg = any((g.font.base_name or "").startswith("CMEX") for g in seg_sorted)
+    pad_below = (1.0 if has_cmex_seg else 0.35) * body_size
     prose = [
         g for g in all_glyphs
         if g.id not in owned_ids
         and g.unicode and g.unicode.strip()
-        and sy0 - 0.35 * body_size <= g.y <= sy1 + 0.35 * body_size
+        and sy0 - pad_below <= g.y <= sy1 + 0.35 * body_size
         and g.size >= 0.8 * body_size
     ]
     out: list[list[Any]] = []
@@ -718,7 +720,8 @@ def _build_cases_latex(
             txt = "".join(glyph_text(g) for g in cur_t)
             is_it = any("Italic" in (g.font.base_name or "") or "TI" in (g.font.base_name or "")
                         for g in cur_t)
-            parts.append((r"\textit{" if is_it else r"\text{") + txt + "}")
+            tail_sp = " " if txt and txt[-1].isalpha() else ""
+            parts.append((r"\textit{" if is_it else r"\text{") + txt + tail_sp + "}")
             cur_t.clear()
 
         for g in chunk_sorted:
@@ -750,7 +753,7 @@ def _build_cases_latex(
         li = min(
             range(len(row_ys)),
             key=lambda i: (
-                0.0 if row_ys[i] - 0.5 * maxsize <= g.y <= row_ys[i] + 1.05 * maxsize
+                0.0 if row_ys[i] - 0.35 * maxsize <= g.y <= row_ys[i] + 1.05 * maxsize
                 else abs(g.y - row_ys[i])
             ),
         )
@@ -766,7 +769,7 @@ def _build_cases_latex(
         # when one exists.
         rgs_sorted = sorted(rgs, key=lambda g: g.x)
         best_split = None
-        best_gap = 1.1 * maxsize
+        best_gap = 0.85 * maxsize
         cur_x1 = rgs_sorted[0].x + rgs_sorted[0].width
         for idx, g in enumerate(rgs_sorted[1:], 1):
             gap = g.x - cur_x1
@@ -1174,8 +1177,23 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     continue
                 ox = min(a.bbox[2], b.bbox[2]) - max(a.bbox[0], b.bbox[0])
                 oy = min(a.bbox[3], b.bbox[3]) - max(a.bbox[1], b.bbox[1])
-                if ox < -0.1 or oy <= 0.2:
+                if ox < -0.1:
                     continue
+                if oy <= 0.2:
+                    # Allow a CMEX delimiter pair "( )" to merge with the small
+                    # matrix sitting horizontally inside it even when the top
+                    # of the matrix sits 0.5pt below the CMEX glyph's y0.
+                    a_gs0 = [glyph_by_id[x] for x in a.glyph_ids if x in glyph_by_id]
+                    b_gs0 = [glyph_by_id[x] for x in b.glyph_ids if x in glyph_by_id]
+                    a_cmex_only = bool(a_gs0) and all((g.font.base_name or "").startswith("CMEX") for g in a_gs0)
+                    b_cmex_only = bool(b_gs0) and all((g.font.base_name or "").startswith("CMEX") for g in b_gs0)
+                    vgap_ab = max(0.0, a.bbox[1] - b.bbox[3], b.bbox[1] - a.bbox[3])
+                    enclosed = (
+                        (a_cmex_only and a.bbox[0] - 1.0 <= b.bbox[0] and b.bbox[2] <= a.bbox[2] + 1.0)
+                        or (b_cmex_only and b.bbox[0] - 1.0 <= a.bbox[0] and a.bbox[2] <= b.bbox[2] + 1.0)
+                    )
+                    if not (enclosed and vgap_ab <= body_for_size):
+                        continue
                 ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
                 gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
                 ub = BBox.union([g.bbox for g in gs])

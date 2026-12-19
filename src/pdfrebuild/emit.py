@@ -135,6 +135,15 @@ def normalise_math_latex(latex: str) -> str:
         # TeX's atom spacing (e.g. G/\ker(f) needs the measured 3mu); keep it.
         if before.endswith("/"):
             return m.group(0)
+        # Keep explicit wide spacing (>=14mu) before \mathrm{mo}\mathrm{d}
+        # (e.g. "-1 \mod p" inside cases), while leaving \pmod (~6mu) alone.
+        if latex[m.end():].lstrip().startswith(r"\mathrm{mo}"):
+            try:
+                val = float(re.search(r"-?[0-9.]+", m.group(0)).group(0))
+                if val >= 14.0:
+                    return m.group(0)
+            except Exception:
+                pass
         return ""
 
     s = sanitize_math_unicode(
@@ -191,10 +200,10 @@ def sanitize_math_unicode(latex: str) -> str:
     s = s.replace("\u27e6", r"\llbracket ").replace("\u27e7", r"\rrbracket ")
     # A 2-row \begin{smallmatrix} inside \left( ... \right) is slightly too
     # short for TeX to select CMEX10 delimiters, falling back to 12pt CMR12
-    # parens (1.9pt narrower).  \Bigl( / \Bigr) selects the exact CMEX10 glyph.
+    # parens (1.9pt narrower).  \bigl( / \bigr) selects the exact CMEX10 glyph.
     s = re.sub(
         r"\\left\(\s*(\\begin\{smallmatrix\}.*?\\end\{smallmatrix\})\s*\\right\)",
-        r"\\Bigl(\1\\Bigr)",
+        r"\\bigl(\1\\bigr)",
         s,
         flags=re.DOTALL,
     )
@@ -277,8 +286,11 @@ def row_to_latex(row, body_size: float, *, with_spaces: bool = True) -> str:
                 # so this is the only place where a formula's inter-atom
                 # spacing can absorb the original line's stretch.
                 prefix = r"\displaystyle " if it.style == "display" else ""
-                box = (r"\hbox to %.3fpt{$%s%s$}" %
-                       (float(it.x1 - it.x0), prefix, latex))
+                if getattr(it, "source", "") == "cases-reconstruction":
+                    box = r"\hbox{$%s%s$}" % (prefix, latex)
+                else:
+                    box = (r"\hbox to %.3fpt{$%s%s$}" %
+                           (float(it.x1 - it.x0), prefix, latex))
                 # A recovered inline script sits on a different (lower)
                 # baseline than the row baseline: lower it by the measured
                 # reps_y - row.baseline difference.
