@@ -97,12 +97,12 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(_md_row(row_far, 12.0), r"$R_{1}$ $S$")
 
     def test_audit_markdown(self):
-        clean = audit_markdown("# Title\n\nLet $x \\mapsto y \\neq 0$ and $\\bigl(\\begin{smallmatrix} 0 & 0 \\\\ a & 0 \\end{smallmatrix}\\bigr)$.\n")
+        clean = audit_markdown("# Title\n\nLet $\\underline{u} \\in \\mathbb{N}^n$, $x \\mapsto y \\neq 0$ and $\\bigl(\\begin{smallmatrix} 0 & 0 \\\\ a & 0 \\end{smallmatrix}\\bigr)$.\n")
         self.assertTrue(clean["md_clean"])
         self.assertEqual(clean["total_defects"], 0)
-        dirty = audit_markdown("Bad $a \\mskip 3.0mu b \\mapstochar \\to c \\not = d$ and $\\begin{smallmatrix} 0 0 \\\\ a 0 \\end{smallmatrix}$.\n")
+        dirty = audit_markdown("Bad $a \\mskip 3.0mu b \\mapstochar \\to c \\not = d$, $\\underline{1 +}$, and $\\begin{smallmatrix} 0 0 \\\\ a 0 \\end{smallmatrix}$.\n")
         self.assertFalse(dirty["md_clean"])
-        self.assertGreaterEqual(dirty["total_defects"], 4)
+        self.assertGreaterEqual(dirty["total_defects"], 5)
 
 
 if __name__ == "__main__":

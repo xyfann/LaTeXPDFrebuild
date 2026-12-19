@@ -328,7 +328,12 @@ def audit_markdown(md_text: str) -> dict[str, Any]:
         + len(re.findall(r"\\mathrm\{mo\}\s*\\mathrm\{d\}", md_text))
     )
     not_eq_unmerged = len(re.findall(r"\\not\s*=", md_text))
-    broken_underline_fragment = len(re.findall(r"\\underline\{[^}]{1,20}\}", md_text))
+    # Single-letter underlines like \underline{u} are standard vector notation;
+    # flag only fragments containing dangling operators, slashes, or matrices.
+    broken_underline_fragment = sum(
+        1 for u in re.findall(r"\\underline\{([^}]{1,40})\}", md_text)
+        if re.search(r"[+\-/=]|\\(?:begin\{|in\b|sqrt\b|mathrm\{/\})", u)
+    )
 
     matrix_row_missing_amp = 0
     for m in re.finditer(

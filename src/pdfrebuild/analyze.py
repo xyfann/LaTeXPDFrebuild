@@ -1410,12 +1410,26 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             below = [r for r in regions if r.style == "inline"
                      and min(r.bbox[2], ru.bbox.x1) - max(r.bbox[0], ru.bbox.x0) >= 0.5
                      and 0.0 <= ru.bbox.cy - r.bbox[3] <= 5.0]
-            if len(above) != 1 or len(below) != 1 or above[0] is below[0]:
+            straddle = [r for r in regions if r.style == "inline"
+                        and min(r.bbox[2], ru.bbox.x1) - max(r.bbox[0], ru.bbox.x0) >= 0.5
+                        and r.bbox[1] < ru.bbox.cy < r.bbox[3]]
+            group_fr: list[Region] = []
+            if len(above) == 1 and len(below) == 1 and above[0] is not below[0]:
+                group_fr = [above[0], below[0]]
+            elif len(straddle) == 1 and (above or below):
+                pieces = [r0 for r0 in above + below
+                          if r0 is not straddle[0]
+                          and ru.bbox.x0 - 1.5 <= r0.bbox[0]
+                          and r0.bbox[2] <= ru.bbox.x1 + 1.5]
+                if pieces:
+                    group_fr = [straddle[0], *pieces]
+            if len(group_fr) < 2:
                 continue
-            a, b = above[0], below[0]
-            if abs(a.reps_y - b.reps_y) > 0.95 * body_for_size:
+            if max(r0.reps_y for r0 in group_fr) - min(r0.reps_y for r0 in group_fr) > 0.95 * body_for_size:
                 continue
-            ids = sorted(set(a.glyph_ids) | set(b.glyph_ids))
+            a = group_fr[0]
+            others = group_fr[1:]
+            ids = sorted({x for r0 in group_fr for x in r0.glyph_ids})
             gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
             ub = BBox.union([g.bbox for g in gs])
             rs = [r0 for r0 in page.rules
@@ -1435,7 +1449,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             a.source = "fraction-merged"
             a.reps_y = _pick_rep_y(gs, a.reps_y)
             a.reps_x = float(ub.x0)
-            regions.remove(b)
+            for r0 in others:
+                if r0 in regions:
+                    regions.remove(r0)
             frac_merged = True
             break
 
@@ -1632,8 +1648,8 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         bs = body_size or _body_text_size(page.glyphs)
         ylo = min(g.y for g in all_xy) - 2.0 * bs
         yhi = max(g.y for g in all_xy) + 2.5 * bs
-        xlo = min(g.x for g in all_xy) - 6.0 * bs
-        xhi = max(g.x for g in all_xy) + 6.0 * bs
+        xlo = min(g.x for g in all_xy) - 7.5 * bs
+        xhi = max(g.x for g in all_xy) + 7.5 * bs
         # Exclude glyphs from any full-width prose line above/below the
         # diagram (e.g. "which makes the following diagram commute").
         prose_ys: set[float] = set()
@@ -1644,7 +1660,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 all_by_y.setdefault(ky, []).append(g)
         for ky, row_gs in all_by_y.items():
             span = max(g.x + g.width for g in row_gs) - min(g.x for g in row_gs)
-            if len(row_gs) >= 24 or span > 0.55 * page.width:
+            if span > 0.55 * page.width or (len(row_gs) >= 28 and span > 0.35 * page.width):
                 prose_ys.add(ky)
         cand = [g for g in all_glyphs if ylo <= g.y <= yhi
                 and not any(abs(g.y - py) <= 0.6 * bs for py in prose_ys)
