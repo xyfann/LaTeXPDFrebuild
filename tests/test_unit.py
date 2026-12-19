@@ -118,9 +118,9 @@ class UnitTests(unittest.TestCase):
             SimpleNamespace(id=2, unicode="1", x=290.0, y=40.0, width=6.0, height=10.0,
                             size=10.0, font=SimpleNamespace(base_name="CMR10", family="cmr"))
         ])
-        pa = PageAnalysis(page=1, width=597.5, height=845.0, glyphs=[g_cjk], regions=[r_disp],
+        pa = PageAnalysis(page=1, width=597.5, height=845.0, glyphs=[g_cjk], rules=[], regions=[r_disp],
                           rows=[Row(baseline=760.0, items=[g_cjk]), Row(baseline=68.3, items=[r_disp]), r_pgnum],
-                          rules_count=0, warnings=[])
+                          warnings=[])
         tex = render_document_latex([pa], LayoutMetrics(left=68.0, text_width=460.0, page_width=597.5, page_height=845.0, body_size=12.0))
         self.assertIn(r"\usepackage[UTF8]{ctex}", tex)
         md = render_markdown([pa], {}, source_name="hw9.pdf", body_size=12.0)
