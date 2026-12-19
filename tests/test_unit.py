@@ -76,7 +76,7 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(markdown_math(r"R / \mskip 3.0mu \ker(\sigma) \mapstochar \to R' \not = 0"),
                          r"R / \ker(\sigma) \mapsto R' \neq 0")
         self.assertEqual(markdown_math(r"m \equiv 1 (\mathrm{mo} \mathrm{d} 4)"),
-                         r"m \equiv 1 (\mathrm{mod} 4)")
+                         r"m \equiv 1 (\bmod 4)")
         self.assertEqual(markdown_math(r"x \in G , \mathit{f} \mathit{o} \mathit{r} \mathit{a} \mathit{l} \mathit{l} y"),
                          r"x \in G , \text{for all} y")
         self.assertEqual(markdown_math(r"N \lhd G \rhd H , R \mathrm{\llbracket } x \mathrm{\rrbracket } , K \lhook \to F , 1\text{\normalsize\textit{-}}1"),
@@ -184,15 +184,21 @@ class UnitTests(unittest.TestCase):
         self.assertIn("| X | Y |\n| --- | --- |\n| 1 | 2 |", md)
         self.assertIn(r"a = b \tag{1}", md)
         self.assertIn("```\nx=\ny;\n```", md)
-        diag = Row(baseline=300.0, items=[
+        diag_sq = Row(baseline=300.0, items=[
             Region(id=2, page=1, style="diagram", bbox=(100.0, 250.0, 260.0, 320.0),
-                   glyph_ids=[], latex=r"\xymatrix@C=25.00pt@R=25.00pt{ R \ar[r] & S \\ T \ar[ur] & U }",
+                   glyph_ids=[], latex=r"\xymatrix@C=25.00pt@R=25.00pt{ R \ar[r]^{\sigma} \ar[d] & S \ar[d] \\ T \ar[r]^{\bar{\sigma}} & U }",
                    confidence=1.0, structural_confidence=1.0, spacing_confidence=1.0, reps_y=300.0, reps_x=100.0),
         ])
-        pa_d = PageAnalysis(page=1, width=600.0, height=800.0, glyphs=[], rules=[], regions=[], rows=[diag])
+        diag_tri = Row(baseline=200.0, items=[
+            Region(id=3, page=1, style="diagram", bbox=(100.0, 150.0, 260.0, 220.0),
+                   glyph_ids=[], latex=r"\xymatrix@C=25.00pt@R=25.00pt{ S \ar[rr]^{\varphi} \ar[dr]_{\pi} & & T \\ & S / \sim \ar[ur]^{\bar{\varphi}} & }",
+                   confidence=1.0, structural_confidence=1.0, spacing_confidence=1.0, reps_y=200.0, reps_x=100.0),
+        ])
+        pa_d = PageAnalysis(page=1, width=600.0, height=800.0, glyphs=[], rules=[], regions=[], rows=[diag_sq, diag_tri])
         md_d = render_markdown([pa_d], {}, source_name="d.pdf", body_size=12.0)
-        self.assertIn("```latex\n\\xymatrix", md_d)
-        self.assertNotIn("$$\n\\xymatrix", md_d)
+        self.assertIn("\\begin{CD}\nR @>{\\sigma}>> S", md_d)
+        self.assertIn("\\begin{array}{ccc}\nS & \\xrightarrow{\\;\\;\\varphi\\;\\;} & T", md_d)
+        self.assertNotIn("\\xymatrix", md_d)
 
 
 if __name__ == "__main__":

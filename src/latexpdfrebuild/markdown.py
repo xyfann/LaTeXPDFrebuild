@@ -47,7 +47,10 @@ def markdown_math(latex: str) -> str:
     s = re.sub(r"\\(?:mskip|mkern)\s*-?[0-9.]+\s*mu\s*", " ", s)
     s = re.sub(r"\\mapstochar\s*\\to(?![A-Za-z])", r"\\mapsto", s)
     s = re.sub(r"\\not\s*=", r"\\neq", s)
-    s = re.sub(r"\\mathrm\{mo\}\s*\\mathrm\{d\}", r"\\mathrm{mod}", s)
+    s = re.sub(r"\\mathrm\{mo\}\s*\\mathrm\{d\}", r"\\bmod", s)
+    s = re.sub(r"\\mathrm\{mod\}", r"\\bmod", s)
+    s = re.sub(r"\\mathrm\{lo\}\s*\\mathrm\{calization\}", r"\\mathrm{localization}", s)
+    s = re.sub(r"\\mathrm\{for\}\s*\\mathrm\{all\}", r"\\text{for all}", s)
     s = re.sub(r"(\\text(?:it)?\{[^}]*?[A-Za-z])\}(?=[A-Za-z\\])", r"\1 }", s)
     def _collapse_mathit_word(m: re.Match[str]) -> str:
         letters = re.findall(r"\\mathit\{([A-Za-z])\}", m.group(0))
@@ -209,6 +212,154 @@ def _raw_tt_row(row, left: float) -> str:
 def _is_cjk_glyph(g) -> bool:
     u = getattr(g, "unicode", None) or ""
     return any("\u4e00" <= ch <= "\u9fff" for ch in u)
+
+
+def _parse_braced_arg(s: str, pos: int) -> tuple[str, int]:
+    """Read one ``{...}`` argument (or single char) starting at ``pos``."""
+    n = len(s)
+    while pos < n and s[pos].isspace():
+        pos += 1
+    if pos >= n:
+        return "", pos
+    if s[pos] != "{":
+        return s[pos], pos + 1
+    depth = 0
+    start = pos + 1
+    i = pos
+    while i < n:
+        if s[i] == "{" and (i == 0 or s[i - 1] != "\\"):
+            depth += 1
+        elif s[i] == "}" and (i == 0 or s[i - 1] != "\\"):
+            depth -= 1
+            if depth == 0:
+                return s[start:i].strip(), i + 1
+        i += 1
+    return s[start:].strip(), n
+
+
+def _xymatrix_to_katex(latex: str) -> Optional[str]:
+    """Convert simple 2x2 or triangle \\xymatrix diagrams into native KaTeX.
+
+    Returns ``\\begin{CD}...\\end{CD}`` for orthogonal grids and
+    ``\\begin{array}{ccc}...\\end{array}`` for 3-node triangles, or ``None``
+    if the diagram uses unsupported Xy-pic routing.
+    """
+    m = re.match(r"^\s*\\xymatrix(?:@[A-Za-z]+=[^\s{]+)*\s*\{(.*)\}\s*$", latex, flags=re.DOTALL)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    raw_rows = [r.strip() for r in body.split(r"\\") if r.strip()]
+    if not raw_rows:
+        return None
+
+    grid: list[list[str]] = []
+    arrows: list[tuple[int, int, str, str, str]] = []  # (r, c, dir, side, label)
+    for ri, rstr in enumerate(raw_rows):
+        cells = [c.strip() for c in rstr.split("&")]
+        row_nodes: list[str] = []
+        for ci, cell in enumerate(cells):
+            i = 0
+            node_parts: list[str] = []
+            while i < len(cell):
+                if cell.startswith(r"\ar[", i):
+                    end_br = cell.find("]", i + 4)
+                    if end_br < 0:
+                        return None
+                    d = cell[i + 4:end_br].strip()
+                    i = end_br + 1
+                    side, lbl = "", ""
+                    if i < len(cell) and cell[i] in ("^", "_"):
+                        side = cell[i]
+                        lbl, i = _parse_braced_arg(cell, i + 1)
+                    arrows.append((ri, ci, d, side, lbl))
+                else:
+                    node_parts.append(cell[i])
+                    i += 1
+            row_nodes.append(" ".join("".join(node_parts).split()))
+        grid.append(row_nodes)
+
+    ncols = max(len(r) for r in grid)
+    for r in grid:
+        while len(r) < ncols:
+            r.append("")
+    dirs = {d for _, _, d, _, _ in arrows}
+
+    # Orthogonal grid -> KaTeX AMScd \begin{CD}
+    if dirs and dirs <= {"r", "l", "u", "d"}:
+        cd_lines: list[str] = []
+        for ri in range(len(grid)):
+            row_toks: list[str] = []
+            for ci in range(ncols):
+                row_toks.append(grid[ri][ci] or " ")
+                if ci + 1 < ncols:
+                    ar_r = next((a for a in arrows if a[0] == ri and a[1] == ci and a[2] == "r"), None)
+                    ar_l = next((a for a in arrows if a[0] == ri and a[1] == ci + 1 and a[2] == "l"), None)
+                    if ar_r is not None:
+                        lbl = ar_r[4]
+                        row_toks.append(f"@>{{{lbl}}}>>" if lbl else "@>>>")
+                    elif ar_l is not None:
+                        lbl = ar_l[4]
+                        row_toks.append(f"@<{{{lbl}}}<<" if lbl else "@<<<")
+                    else:
+                        row_toks.append("@.")
+            cd_lines.append(" ".join(row_toks))
+            if ri + 1 < len(grid):
+                v_toks: list[str] = []
+                for ci in range(ncols):
+                    ar_d = next((a for a in arrows if a[0] == ri and a[1] == ci and a[2] == "d"), None)
+                    ar_u = next((a for a in arrows if a[0] == ri + 1 and a[1] == ci and a[2] == "u"), None)
+                    if ar_d is not None:
+                        lbl, side = ar_d[4], ar_d[3]
+                        if not lbl:
+                            v_toks.append("@VVV")
+                        elif side == "_":
+                            v_toks.append(f"@VV{{{lbl}}}V")
+                        else:
+                            v_toks.append(f"@V{{{lbl}}}VV")
+                    elif ar_u is not None:
+                        lbl, side = ar_u[4], ar_u[3]
+                        if not lbl:
+                            v_toks.append("@AAA")
+                        elif side == "^":
+                            v_toks.append(f"@AA{{{lbl}}}A")
+                        else:
+                            v_toks.append(f"@A{{{lbl}}}AA")
+                    else:
+                        v_toks.append("@.")
+                cd_lines.append(" ".join(v_toks))
+        return "\\begin{CD}\n" + " \\\\\n".join(cd_lines) + "\n\\end{CD}"
+
+    # 3-node triangles (2 rows x 3 cols) -> KaTeX \begin{array}{ccc}
+    if len(grid) == 2 and ncols == 3:
+        if grid[0][0] and grid[0][2] and grid[1][1] and not grid[0][1]:
+            top = next((a for a in arrows if a[0] == 0 and a[1] == 0 and a[2] == "rr"), None)
+            dl = next((a for a in arrows if a[0] == 0 and a[1] == 0 and a[2] == "dr"), None)
+            ur = next((a for a in arrows if a[0] == 1 and a[1] == 1 and a[2] == "ur"), None)
+            top_s = f"\\xrightarrow{{\\;\\;{top[4]}\\;\\;}}" if (top and top[4]) else r"\longrightarrow"
+            dl_s = f"{{}}_{{{dl[4]}}}\\!\\searrow" if (dl and dl[4]) else r"\searrow"
+            ur_s = f"\\nearrow^{{{ur[4]}}}" if (ur and ur[4]) else r"\nearrow"
+            return (
+                "\\begin{array}{ccc}\n"
+                f"{grid[0][0]} & {top_s} & {grid[0][2]} \\\\\n"
+                f"& {dl_s} \\quad {ur_s} & \\\\\n"
+                f"& {grid[1][1]} &\n"
+                "\\end{array}"
+            )
+        if grid[0][1] and grid[1][0] and grid[1][2] and not grid[0][0]:
+            dl = next((a for a in arrows if a[0] == 0 and a[1] == 1 and a[2] == "dl"), None)
+            dr = next((a for a in arrows if a[0] == 0 and a[1] == 1 and a[2] == "dr"), None)
+            bot = next((a for a in arrows if a[0] == 1 and a[1] == 0 and a[2] == "rr"), None)
+            dl_s = f"{{}}_{{{dl[4]}}}\\!\\swarrow" if (dl and dl[4]) else r"\swarrow"
+            dr_s = f"\\searrow^{{{dr[4]}}}" if (dr and dr[4]) else r"\searrow"
+            bot_s = f"\\xrightarrow{{\\;\\;{bot[4]}\\;\\;}}" if (bot and bot[4]) else r"\longrightarrow"
+            return (
+                "\\begin{array}{ccc}\n"
+                f"& {grid[0][1]} & \\\\\n"
+                f"& {dl_s} \\quad {dr_s} & \\\\\n"
+                f"{grid[1][0]} & {bot_s} & {grid[1][2]}\n"
+                "\\end{array}"
+            )
+    return None
 
 
 def _render_glyph_slice_md(a: PageAnalysis, gs: list[Any], body_size: float) -> str:
@@ -520,12 +671,14 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
                 if tag:
                     latex = latex + r" \tag{" + tag + "}"
                 if display.style == "diagram" or r"\xymatrix" in latex:
-                    # KaTeX/MathJax do not support xy-pic; emit clean fenced LaTeX
-                    # instead of a guaranteed red ParseError in MD previews.
-                    pretty = re.sub(r"^(\\xymatrix[^{]*\{)\s*", r"\1\n  ", latex)
-                    pretty = re.sub(r"\s*\\\\\s*", " \\\\\\\\\n  ", pretty)
-                    pretty = re.sub(r"\s*\}\s*$", "\n}", pretty)
-                    blocks.append("```latex\n" + pretty + "\n```")
+                    katex_diag = _xymatrix_to_katex(latex)
+                    if katex_diag is not None:
+                        blocks.append("$$\n" + katex_diag + "\n$$")
+                    else:
+                        pretty = re.sub(r"^(\\xymatrix[^{]*\{)\s*", r"\1\n  ", latex)
+                        pretty = re.sub(r"\s*\\\\\s*", " \\\\\\\\\n  ", pretty)
+                        pretty = re.sub(r"\s*\}\s*$", "\n}", pretty)
+                        blocks.append("```latex\n" + pretty + "\n```")
                 else:
                     blocks.append("$$\n" + latex + "\n$$")
                 first_body = False
