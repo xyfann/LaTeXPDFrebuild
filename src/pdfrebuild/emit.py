@@ -144,6 +144,9 @@ def normalise_math_latex(latex: str) -> str:
     # height includes the inner superscript) instead of the ")" noad, which
     # raises the outer superscript by ~2 pt.  Drop that redundant grouping.
     s = re.sub(r"\{\s*\(((?:[^{}]|\{[^{}]*\})*)\)\s*\}\s*([_^])", r"(\1)\2", s)
+    # Unwrap empty-brace accented groups like "{{}\hat{R}}_{i}^{\prime}" so the
+    # prime attaches at the height of \hat{R} rather than over the whole group.
+    s = re.sub(r"\{\s*\{\s*\}\s*(\\(?:hat|bar|tilde)\s*\{[^{}]+\})\s*\}", r"\1", s)
     return s
 
 
@@ -186,6 +189,15 @@ def sanitize_math_unicode(latex: str) -> str:
                      ("\u221a", r"\surd")):
         s = s.replace(ch, repl)
     s = s.replace("\u27e6", r"\llbracket ").replace("\u27e7", r"\rrbracket ")
+    # A 2-row \begin{smallmatrix} inside \left( ... \right) is slightly too
+    # short for TeX to select CMEX10 delimiters, falling back to 12pt CMR12
+    # parens (1.9pt narrower).  \Bigl( / \Bigr) selects the exact CMEX10 glyph.
+    s = re.sub(
+        r"\\left\(\s*(\\begin\{smallmatrix\}.*?\\end\{smallmatrix\})\s*\\right\)",
+        r"\\Bigl(\1\\Bigr)",
+        s,
+        flags=re.DOTALL,
+    )
     return s
 
 

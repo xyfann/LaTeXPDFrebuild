@@ -128,12 +128,26 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
                     prev = merged[-1]
                     px1 = max(g.x + g.width for g in prev)
                     nx0 = min(g.x for g in grp)
-                    bridge = [g for g in small_glyphs
-                              if g.id not in used_small_ids
-                              and px1 - 1.0 <= g.x <= nx0 + 1.0
-                              and row_y - 0.2 * max_size <= g.y <= row_y + 1.0 * max_size
-                              and (g.x - px1 <= 0.6 * max_size
-                                   or nx0 - (g.x + g.width) <= 0.6 * max_size)]
+                    bridge = []
+                    if nx0 - px1 <= 2.2 * max_size:
+                        cands = sorted(
+                            (g for g in small_glyphs
+                             if g.id not in used_small_ids
+                             and px1 - 1.0 <= g.x <= nx0 + 1.0
+                             and row_y - 0.45 * max_size <= g.y <= row_y + 1.0 * max_size),
+                            key=lambda g: g.x,
+                        )
+                        if cands:
+                            # Verify the small glyphs actually fill the gap
+                            # (no wide empty arrow gap inside).
+                            cur_end = px1
+                            max_subgap = 0.0
+                            for g in cands:
+                                max_subgap = max(max_subgap, g.x - cur_end)
+                                cur_end = max(cur_end, g.x + g.width)
+                            max_subgap = max(max_subgap, nx0 - cur_end)
+                            if max_subgap <= 0.6 * max_size:
+                                bridge = cands
                     if bridge:
                         merged[-1] = sorted(prev + grp + bridge, key=lambda g: g.x)
                         used_small_ids.update(g.id for g in bridge)
@@ -142,6 +156,21 @@ def build_diagram_latex(page: PageExtract, eq) -> Optional[str]:
             groups = merged
         nodes_row = []
         for grp in groups:
+            # Fold any attached sub/superscript (e.g. the prime in R'/\sigma(J)
+            # or subscript 1 in H_1, N_1) directly into the node before parsing.
+            if small_glyphs:
+                attached_gs = [
+                    g for g in small_glyphs
+                    if g.id not in used_small_ids
+                    and any(
+                        max(0.0, g.x - (h.x + h.width), h.x - (g.x + g.width)) <= 0.35 * max_size
+                        and max(0.0, g.y - (h.y + h.height), h.y - (g.y + g.height)) <= 0.35 * max_size
+                        for h in grp
+                    )
+                ]
+                if attached_gs:
+                    grp = sorted(grp + attached_gs, key=lambda g: g.x)
+                    used_small_ids.update(g.id for g in attached_gs)
             late = _text_latex_for(grp) or _latex_for(grp, page)
             if not late:
                 return None

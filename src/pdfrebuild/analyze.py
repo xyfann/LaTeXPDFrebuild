@@ -506,6 +506,14 @@ def _trim_lm_text_edges(gs: list[Any]) -> list[Any]:
     return gs
 
 
+ACCENT_CHARS = set("\u00af\u02c6\u02c7\u02c9\u02ca\u02cb\u02d8\u02d9\u02da\u02dc\u00b4\u0302\u0303\u0304")
+
+
+def _is_accent_glyph(g) -> bool:
+    u = getattr(g, "unicode", None) or ""
+    return bool(u) and (unicodedata.combining(u[0]) != 0 or u[0] in ACCENT_CHARS)
+
+
 def _pick_rep_y(glyphs: list[Any], fallback: float = 0.0) -> float:
     """Pick the text baseline representative y for a region.
 
@@ -518,7 +526,7 @@ def _pick_rep_y(glyphs: list[Any], fallback: float = 0.0) -> float:
     ordinary = [
         g for g in glyphs
         if not (g.font.base_name or "").startswith("CMEX")
-        and not (g.unicode and unicodedata.combining(g.unicode[0]))
+        and not _is_accent_glyph(g)
     ]
     pool = ordinary if ordinary else glyphs
     maxsize = max(g.size for g in pool)
@@ -603,10 +611,12 @@ def _split_on_lm_text_punctuation(
         for g in sorted(big, key=lambda g: -g.y):
             if not baselines or abs(g.y - baselines[-1]) > 0.6 * maxsize:
                 baselines.append(float(g.y))
-        if len(baselines) >= 2 and not any(
-            (g.font.base_name or "").startswith("CMEX") and g.height > 1.6 * maxsize
+        has_cmex_delim = any(
+            (g.font.base_name or "").startswith("CMEX")
+            and ((g.unicode or "") in "()[]{}|" or g.height > 1.6 * maxsize)
             for g in gs
-        ):
+        )
+        if len(baselines) >= 2 and not has_cmex_delim:
             rows: list[list[Any]] = [[] for _ in baselines]
             for g in gs:
                 li = min(range(len(baselines)), key=lambda i: abs(g.y - baselines[i]))
@@ -1132,18 +1142,20 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             changed = True
             break
 
-    # A lone script-sized inline fragment (e.g. CMMI8 "n") must be emitted in
+    # A script-sized inline fragment (e.g. CMMI8 "n" or "2^n") must be emitted in
     # \scriptstyle; parsing it as TEXT would rebuild it as CMMI12.
     body_for_size = body_size or _body_text_size(page.glyphs)
     for r in regions:
-        if (r.style != "display" and len(r.glyph_ids) == 1 and r.latex
+        if (r.style != "display" and r.latex
                 and not r.latex.startswith(
-                (r"\scriptstyle", r"\scriptscriptstyle"))):
+                (r"\scriptstyle", r"\scriptscriptstyle"))
+                and r"\frac" not in r.latex and r"\binom" not in r.latex
+                and r"\begin{" not in r.latex):
             rgs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
             if rgs and max(g.size for g in rgs) < 0.85 * body_for_size:
-                r.latex = (r"\scriptscriptstyle " + r.latex
-                           if max(g.size for g in rgs) < 0.55 * body_for_size
-                           else r"\scriptstyle " + r.latex)
+                cmd = (r"\scriptscriptstyle " if max(g.size for g in rgs) < 0.55 * body_for_size
+                       else r"\scriptstyle ")
+                r.latex = cmd + (r.latex if len(r.glyph_ids) == 1 else "{" + r.latex + "}")
 
     # Inline detection can leave two pieces of one expression as overlapping
     # or touching regions (the accent expansion extends their bbox).  Merge
@@ -1460,13 +1472,8 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         if r.style != "inline":
             continue
         rgs0 = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
-        if any(g.unicode and unicodedata.combining(g.unicode[0]) for g in rgs0):
-            # The widest glyph of a \bar{x} group may be the accent; do not
-            # use its raised y as the region baseline.
-            bases = [g for g in rgs0
-                     if not (g.unicode and unicodedata.combining(g.unicode[0]))]
-            if bases:
-                r.reps_y = float(max(bases, key=lambda g: g.width).y)
+        if any(_is_accent_glyph(g) for g in rgs0):
+            r.reps_y = _pick_rep_y(rgs0, r.reps_y)
         ys = [round(glyph_by_id[i].y, 2) for i in r.glyph_ids if i in glyph_by_id]
         if len(ys) >= 3:
             y, n = Counter(ys).most_common(1)[0]
@@ -1480,12 +1487,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             # with many scripts (e.g. I_k = { (a_ij)_{1<=i,j<=n} | ... }).
             # Prefer the modal baseline among full-size (non-script) glyphs.
             if rgs0:
-                max_size = max(g.size for g in rgs0)
-                body_ys = [round(g.y, 2) for g in rgs0
-                           if g.size >= 0.85 * max_size]
-                if body_ys:
-                    by = Counter(body_ys).most_common(1)[0][0]
-                    r.reps_y = float(by)
+                r.reps_y = _pick_rep_y(rgs0, r.reps_y)
 
     # Some Xy-pic diagrams are split by the line/inline detectors: e.g. the
     # square commutative diagram on Lecture 3 p4 has its top row in a display
@@ -1504,7 +1506,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         box = r.bbox
         group = [r]
         for o in regions:
-            if o is r or o.style != "inline":
+            if o is r or o.style not in ("inline", "display") or "\\xymatrix" in o.latex:
                 continue
             if (o.bbox[0] <= box[2] + pad and o.bbox[2] >= box[0] - pad
                     and o.bbox[1] <= box[3] + pad and o.bbox[3] >= box[1] - pad):
@@ -1614,7 +1616,20 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         yhi = max(g.y for g in all_xy) + 2.5 * bs
         xlo = min(g.x for g in all_xy) - 6.0 * bs
         xhi = max(g.x for g in all_xy) + 6.0 * bs
+        # Exclude glyphs from any full-width prose line above/below the
+        # diagram (e.g. "which makes the following diagram commute").
+        prose_ys: set[float] = set()
+        all_by_y: dict[float, list[Any]] = {}
+        for g in all_glyphs:
+            if ylo <= g.y <= yhi:
+                ky = round(g.y, 1)
+                all_by_y.setdefault(ky, []).append(g)
+        for ky, row_gs in all_by_y.items():
+            span = max(g.x + g.width for g in row_gs) - min(g.x for g in row_gs)
+            if len(row_gs) >= 24 or span > 0.55 * page.width:
+                prose_ys.add(ky)
         cand = [g for g in all_glyphs if ylo <= g.y <= yhi
+                and not any(abs(g.y - py) <= 0.6 * bs for py in prose_ys)
                 and xlo <= g.x <= xhi]
         if cand:
             ub = BBox(min(g.x for g in cand), min(g.y for g in cand),
@@ -1933,6 +1948,22 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     r.latex,
                     count=1,
                 )
+
+    # An inline matrix whose entries are script-sized (e.g. 8pt 2x2 matrix inside
+    # set-builder notation) is a \begin{smallmatrix}, not a 12pt \begin{matrix}.
+    for r in regions:
+        if r.style != "inline" or r"\begin{matrix}" not in r.latex:
+            continue
+        rgs = [glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id]
+        cmex_open = [g for g in rgs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") in "([{"]
+        cmex_close = [g for g in rgs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") in ")]}"]
+        if not cmex_open or not cmex_close:
+            continue
+        mx0 = min(g.x + g.width for g in cmex_open) - 0.5
+        mx1 = max(g.x for g in cmex_close) + 0.5
+        inner = [g for g in rgs if mx0 <= g.x <= mx1 and not (g.font.base_name or "").startswith("CMEX")]
+        if len(inner) >= 2 and all(g.size < 0.85 * body_for_ss for g in inner):
+            r.latex = r.latex.replace(r"\begin{matrix}", r"\begin{smallmatrix}").replace(r"\end{matrix}", r"\end{smallmatrix}")
 
     for i, r in enumerate(regions):
         r.id = i
