@@ -1646,11 +1646,62 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         if (r.style in ("display", "inline")
                 and r.latex.lstrip().startswith(r"\begin{matrix}")
                 and gs and not has_cmex_d):
+            # If an inline pseudo-matrix only merges a top line with a CMEX '|'
+            # on the line below (whose pdfminer y sits ~4pt below line 1),
+            # separate the CMEX '|' onto its own region first.
+            if r.style == "inline" and any((g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "|" for g in gs):
+                non_bar = [g for g in gs if not ((g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "|")]
+                bars_cmex = [g for g in gs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "|"]
+                if non_bar and bars_cmex:
+                    nb_y = _pick_rep_y(non_bar, r.reps_y)
+                    if all(nb_y - bg.y >= 3.0 for bg in bars_cmex):
+                        b_nb = BBox.union([g.bbox for g in non_bar])
+                        rs_nb = [ru for ru in page.rules if b_nb.x0 - 0.1 <= ru.bbox.cx <= b_nb.x1 + 0.1 and b_nb.y0 - 0.1 <= ru.bbox.cy <= b_nb.y1 + 0.1]
+                        l_nb, c_nb, st_nb, sp_nb, u_nb, unk_nb = _parse_and_build(page, sorted(non_bar, key=lambda g: g.x), rs_nb, Style.TEXT)
+                        b_br = BBox.union([g.bbox for g in bars_cmex])
+                        if l_nb:
+                            display_split.append(Region(
+                                id=len(display_split), page=page.page, style="inline",
+                                bbox=tuple(b_nb.as_list()), glyph_ids=[g.id for g in non_bar],
+                                latex=l_nb, confidence=c_nb, structural_confidence=st_nb,
+                                spacing_confidence=sp_nb, unresolved=u_nb, unknown_nodes=unk_nb,
+                                source="inline-bar-split", reps_y=nb_y, reps_x=float(b_nb.x0)))
+                            display_split.append(Region(
+                                id=len(display_split), page=page.page, style="inline",
+                                bbox=tuple(b_br.as_list()), glyph_ids=[g.id for g in bars_cmex],
+                                latex=r"\big\vert", confidence=1.0, structural_confidence=1.0,
+                                spacing_confidence=1.0, unresolved=[], unknown_nodes=[],
+                                source="inline-bar-split", reps_y=float(bars_cmex[0].y - 10.2),
+                                reps_x=float(b_br.x0)))
+                            continue
+            # Special case: "1-1" over "--\to" (e.g. G} --\to {L | L in L19 p5)
+            # is an injection label \xrightarrow{\mathrm{1\text{-}1}}, not a 2-row matrix.
+            if r.style == "inline":
+                arr_gs = [g for g in gs if (g.unicode or "") == "→"]
+                min_gs = [g for g in gs if (g.unicode or "") in ("-", "−")]
+                one_gs = [g for g in gs if (g.unicode or "") in ("1", "-") and g.y - _pick_rep_y(gs, r.reps_y) >= 4.0]
+                if arr_gs and len(min_gs) >= 2 and len(one_gs) >= 2:
+                    bot_gs = [g for g in gs if g not in one_gs]
+                    b_bot = BBox.union([g.bbox for g in bot_gs])
+                    lt_bot, c_b, st_b, sp_b, u_b, unk_b = _parse_and_build(
+                        page, sorted(bot_gs, key=lambda g: g.x), [], Style.TEXT)
+                    if lt_bot and r"\to" in lt_bot:
+                        lt_bot = re.sub(r"[-−]\s*[-−]\s*\\to", r"\\xrightarrow{1\\text{\\normalsize\\textit{-}}1}", lt_bot, count=1)
+                        display_split.append(Region(
+                            id=len(display_split), page=page.page, style="inline",
+                            bbox=tuple(BBox.union([g.bbox for g in gs]).as_list()),
+                            glyph_ids=[g.id for g in gs], latex=lt_bot,
+                            confidence=c_b, structural_confidence=st_b, spacing_confidence=sp_b,
+                            unresolved=u_b, unknown_nodes=unk_b,
+                            source="inline-1to1-arrow", reps_y=_pick_rep_y(bot_gs, r.reps_y),
+                            reps_x=float(b_bot.x0)))
+                        continue
             maxsize = max(g.size for g in gs)
             big = [g for g in gs if g.size >= 0.85 * maxsize]
             baselines: list[float] = []
+            y_thresh = (0.5 if r.style == "inline" else 0.7) * maxsize
             for g in sorted(big, key=lambda g: -g.y):
-                if not baselines or abs(g.y - baselines[-1]) > 0.7 * maxsize:
+                if not baselines or abs(g.y - baselines[-1]) > y_thresh:
                     baselines.append(float(g.y))
             if len(baselines) < 2:
                 display_split.append(r)
@@ -1686,6 +1737,52 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 display_split.extend(made)
             else:
                 display_split.append(r)
+        elif (r.style == "display" and r"\left(" in r.latex
+                and r.latex.count(r"\begin{matrix}") >= 2
+                and has_cmex_d):
+            # Reconstruct a tall column vector (e.g. \mathbf{v}_i = (\sigma_1(x_i) \\ \vdots \\ \sigma_n(x_i)))
+            # row by row when pdfmath nests an accidental inner \begin{matrix}.
+            cmex_l = [g for g in gs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "("]
+            cmex_r = [g for g in gs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == ")"]
+            if len(cmex_l) >= 1 and len(cmex_r) >= 1:
+                lx1 = max(g.x + g.width for g in cmex_l)
+                rx0 = min(g.x for g in cmex_r)
+                lhs_g = [g for g in gs if g.x + g.width <= min(g.x for g in cmex_l) + 0.5]
+                rhs_g = [g for g in gs if g.x >= max(g.x + g.width for g in cmex_r) - 0.5]
+                mid_g = [g for g in gs if not (g.font.base_name or "").startswith("CMEX") and lx1 - 0.5 <= g.x <= rx0 + 0.5]
+                if mid_g:
+                    m_max = max(g.size for g in mid_g)
+                    m_big = [g for g in mid_g if g.size >= 0.85 * m_max]
+                    r_ys: list[float] = []
+                    for g in sorted(m_big, key=lambda g: -g.y):
+                        if not r_ys or abs(g.y - r_ys[-1]) > 0.7 * m_max:
+                            r_ys.append(float(g.y))
+                    if len(r_ys) >= 2:
+                        rows_g: list[list[Any]] = [[] for _ in r_ys]
+                        for g in mid_g:
+                            li = min(range(len(r_ys)), key=lambda i: abs(g.y - r_ys[i]))
+                            rows_g[li].append(g)
+                        row_texs = []
+                        ok_vec = True
+                        for rg in rows_g:
+                            if all((g.unicode or "") == "." for g in rg) and len(rg) >= 2 and max(g.x for g in rg) - min(g.x for g in rg) < 2.0:
+                                row_texs.append(r"\vdots")
+                                continue
+                            lt, _, _, _, _, _ = _parse_and_build(page, sorted(rg, key=lambda g: g.x), [], Style.TEXT)
+                            if not lt or r"\begin{matrix}" in lt:
+                                ok_vec = False
+                                break
+                            row_texs.append(lt)
+                        if ok_vec:
+                            lhs_t = ""
+                            if lhs_g:
+                                lhs_t, _, _, _, _, _ = _parse_and_build(page, sorted(lhs_g, key=lambda g: g.x), [], Style.DISPLAY)
+                            rhs_t = ""
+                            if rhs_g:
+                                rhs_t, _, _, _, _, _ = _parse_and_build(page, sorted(rhs_g, key=lambda g: g.x), [], Style.DISPLAY)
+                            r.latex = (lhs_t + " " if lhs_t else "") + r"\left( \begin{array}{c} " + r" \\ ".join(row_texs) + r" \end{array} \right)" + (" " + rhs_t if rhs_t else "")
+                            r.source = "vector-rows-rebuilt"
+            display_split.append(r)
         else:
             display_split.append(r)
     regions = display_split
@@ -1796,7 +1893,14 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         for g in sorted((g for g in all_glyphs if g.id not in owned
                          and (g.unicode or "").isalpha()),
                         key=lambda g: -g.x):
-            if g.size < 0.85 * body_for_base or not (r.bbox[1] - 2.0 <= g.y <= r.bbox[3] + 2.0):
+            if g.size < 0.85 * body_for_base or not (r.bbox[1] - 0.6 * body_for_base <= g.y <= r.bbox[3] + 2.0):
+                continue
+            # Preserve \mathbf{...} when recovering a CMBX base letter.
+            if (g.font.base_name or "").startswith("CMBX"):
+                gap = right_edge - (g.x + g.width)
+                if -0.2 <= gap <= 2.5:
+                    added.append(g)
+                    right_edge = g.x
                 continue
             gap = right_edge - (g.x + g.width)
             if -0.2 <= gap <= 2.5:
@@ -1827,6 +1931,115 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         r.latex = late
         r.reps_y = _pick_rep_y(gs, r.reps_y)
         owned.update(g.id for g in added)
+
+    # Fold unowned single upright/bold math letters (e.g. CMBX i,j,k inside
+    # "{1, i, j, k}" or CMR S inside "G_f = G_h = S_2") that sit strictly inside
+    # an existing inline region's horizontal span on its baseline.
+    for r in regions:
+        if r.style != "inline":
+            continue
+        inside_cm = [
+            g for g in all_glyphs
+            if g.id not in owned and (g.unicode or "").isalpha()
+            and (g.font.base_name or "").startswith(("CMR", "CMBX"))
+            and g.size >= 0.85 * body_for_base
+            and r.bbox[0] + 0.5 < g.x and g.x + g.width < r.bbox[2] - 0.5
+            and abs(g.y - r.reps_y) <= 0.35 * body_for_base
+            and not any(
+                h is not g and h.id not in owned and (h.unicode or "").isalpha()
+                and abs(h.y - g.y) <= 0.3 * g.size
+                and min(abs(h.x - (g.x + g.width)), abs(g.x - (h.x + h.width))) <= 0.35 * g.size
+                for h in all_glyphs
+            )
+        ]
+        if not inside_cm:
+            continue
+        rgs = sorted([glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id] + inside_cm,
+                     key=lambda g: g.x)
+        ub = BBox.union([g.bbox for g in rgs])
+        rs = [ru for ru in page.rules if ub.x0 - 0.1 <= ru.bbox.cx <= ub.x1 + 0.1 and ub.y0 - 0.1 <= ru.bbox.cy <= ub.y1 + 0.1]
+        late, conf, st, sp, unres, unk = _parse_and_build(page, rgs, rs, Style.TEXT)
+        if late:
+            r.glyph_ids = [g.id for g in rgs]
+            r.bbox = tuple(ub.as_list())
+            r.latex = late
+            r.confidence = conf; r.structural_confidence = st; r.spacing_confidence = sp
+            r.unresolved = unres; r.unknown_nodes = unk
+            r.reps_y = _pick_rep_y(rgs, r.reps_y)
+            r.reps_x = float(ub.x0)
+            owned.update(g.id for g in inside_cm)
+
+    # Recover unowned bold/upright letters with an unowned 8pt superscript
+    # sitting directly at upper-right (e.g. \mathbf{i}^2, \mathbf{j}^2).
+    for g in list(all_glyphs):
+        if g.id in owned or not (g.unicode or "").isalnum():
+            continue
+        if g.size >= 0.85 * body_for_base or not (g.font.base_name or "").startswith(("CMR", "CMMI", "CMSY")):
+            continue
+        bases = [b for b in all_glyphs
+                 if b.id not in owned and (b.unicode or "").isalpha()
+                 and (b.font.base_name or "").startswith(("CMBX", "CMR"))
+                 and b.size >= 0.85 * body_for_base
+                 and -0.5 <= g.x - (b.x + b.width) <= 2.5
+                 and 2.0 <= g.y - b.y <= 0.65 * body_for_base]
+        if len(bases) != 1:
+            continue
+        bg = bases[0]
+        pack = [bg, g]
+        ub = BBox.union([x.bbox for x in pack])
+        late, conf, st, sp, unres, unk = _parse_and_build(page, pack, [], Style.TEXT)
+        if late:
+            regions.append(Region(
+                id=-1, page=page.page, style="inline",
+                bbox=tuple(ub.as_list()), glyph_ids=[bg.id, g.id],
+                latex=late, confidence=conf, structural_confidence=st,
+                spacing_confidence=sp, unresolved=unres, unknown_nodes=unk,
+                source="unowned-sup-pair", reps_y=float(bg.y), reps_x=float(ub.x0)))
+            owned.update([bg.id, g.id])
+
+    # Split any wide inline region containing \mskip >= 50mu when unowned
+    # prose letters occupy that gap (e.g. "is" inside \sqrt[3]{2}) ... \mathbb{Q}).
+    wide_split: list[Region] = []
+    for r in regions:
+        if r.style != "inline" or not re.search(r"\\mskip\s+(?:[5-9]\d|\d{3,})", r.latex):
+            wide_split.append(r)
+            continue
+        prose_in = [g for g in all_glyphs
+                    if g.id not in owned and g.unicode and g.unicode.strip()
+                    and r.bbox[0] + 1.0 < g.x < r.bbox[2] - 1.0
+                    and abs(g.y - r.reps_y) <= 0.4 * body_for_base]
+        if not prose_in:
+            wide_split.append(r)
+            continue
+        rgs = sorted((glyph_by_id[i] for i in r.glyph_ids if i in glyph_by_id), key=lambda g: g.x)
+        chunks: list[list[Any]] = [[]]
+        for g in rgs:
+            if chunks[-1] and any(chunks[-1][-1].x + chunks[-1][-1].width < pg.x and pg.x + pg.width < g.x for pg in prose_in):
+                chunks.append([g])
+            else:
+                chunks[-1].append(g)
+        if len(chunks) > 1:
+            ok_w = True
+            made_w: list[Region] = []
+            for ch in chunks:
+                ub = BBox.union([g.bbox for g in ch])
+                rs = [ru for ru in page.rules if ub.x0 - 0.5 <= ru.bbox.cx <= ub.x1 + 0.5 and ub.y0 - 2.0 <= ru.bbox.cy <= ub.y1 + 2.0]
+                lt, cf, st, sp, ur, uk = _parse_and_build(page, ch, rs, Style.TEXT)
+                if not lt:
+                    ok_w = False
+                    break
+                made_w.append(Region(
+                    id=-1, page=page.page, style="inline",
+                    bbox=tuple(ub.as_list()), glyph_ids=[g.id for g in ch],
+                    latex=lt, confidence=cf, structural_confidence=st,
+                    spacing_confidence=sp, unresolved=ur, unknown_nodes=uk,
+                    source="wide-mskip-split", reps_y=_pick_rep_y(ch, r.reps_y),
+                    reps_x=float(ub.x0)))
+            if ok_w:
+                wide_split.extend(made_w)
+                continue
+        wide_split.append(r)
+    regions = wide_split
 
     # Recover unowned radicand digits/letters sitting directly beneath a
     # radical overbar rule whose "√" was parsed without its radicand (e.g.
@@ -2152,6 +2365,10 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                            and not (g.font.base_name or "").startswith("CMEX")])
         if inners and all(len(inn) >= 2 and all(g.size < 0.85 * body_for_ss for g in inn) for inn in inners):
             r.latex = r.latex.replace(r"\begin{matrix}", r"\begin{smallmatrix}").replace(r"\end{matrix}", r"\end{smallmatrix}")
+            if r.style == "inline" and len(inners) == 1:
+                # Centre inline smallmatrix vertically on the math axis between its two rows.
+                ys_inn = [g.y for g in inners[0]]
+                r.reps_y = float(0.5 * (min(ys_inn) + max(ys_inn)) - 0.35)
 
     # Merge stacked CMEX delimiter pieces (e.g. a second "|" directly over
     # another CMEX "|" in \Bigm\vert) and mark display-tall inline operators
@@ -2206,7 +2423,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             if idx_rb >= 0:
                 r.latex = r.latex[:idx_rb] + r"\Biggl\}" + r.latex[idx_rb + 2:]
         if has_cmex_bar and r"\vert" in r.latex:
-            idx_v = r.latex.find(r"\vert")
+            bars_x = [g.x for g in rgs if (g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "|"]
+            mid_rx = 0.5 * (r.bbox[0] + r.bbox[2])
+            idx_v = r.latex.rfind(r"\vert") if (bars_x and max(bars_x) > mid_rx and r.latex.count(r"\vert") > 1) else r.latex.find(r"\vert")
             repl_v = r"\bigm\vert" if (has_cmex_lbrace and r.latex[:idx_v].strip()) else r"\big\vert"
             r.latex = r.latex[:idx_v] + repl_v + r.latex[idx_v + 5:]
         # Labeled short arrows in exact sequences (e.g. -\to i -> \xrightarrow{i}).
@@ -2299,12 +2518,39 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                 if len(cands) == 1:
                     cg = cands[0]
                     ch = cg.unicode
-                    if cg.size < 0.7 * body_for_ss:
+                    if cg.size < 0.7 * body_for_ss and re.search(r"\^\{\s*" + re.escape(ch) + r"\s*\}", r.latex):
                         r.latex = re.sub(r"\^\{\s*" + re.escape(ch) + r"\s*\}",
                                          r"^{\\underline{" + ch + "}}", r.latex, count=1)
                     elif re.search(r"\(\s*" + re.escape(ch) + r"\s*\)", r.latex):
                         r.latex = re.sub(r"\(\s*" + re.escape(ch) + r"\s*\)",
                                          r"( \\underline{" + ch + "} )", r.latex, count=1)
+                    elif len(re.findall(r"(?<![\\A-Za-z])" + re.escape(ch) + r"(?![A-Za-z])", r.latex)) == 1:
+                        r.latex = re.sub(r"(?<![\\A-Za-z])" + re.escape(ch) + r"(?![A-Za-z])",
+                                         r"\\underline{" + ch + "}", r.latex, count=1)
+        # Fix 6pt 'n' superscript on \mathbb{N}^n inside \prod/\sum limits when
+        # pdfmath drops it outside as "_{n}" or body "n".
+        if r"\mathbb{N}" in r.latex and any((g.unicode or "") == "n" and g.size < 0.62 * body_for_ss for g in rgs):
+            r.latex = re.sub(
+                r"\{\s*\{\s*\}\s*\\(prod|sum)\\limits_\{((?:[^{}]|\{[^{}]*\})*\\mathbb\{N\})\s*\}\s*\}\s*_\{([A-Za-z])\}",
+                lambda m: "\\" + m.group(1) + r"\limits_{" + m.group(2) + r"^{" + m.group(3) + r"}}",
+                r.latex,
+            )
+            r.latex = re.sub(
+                r"(\\mathbb\{N\})\s*\}\s*([A-Za-z])(?=\s*\\mskip)",
+                r"\1^{\2}}",
+                r.latex,
+            )
+        # Fix spurious "\overline{i} 1" when pdfmath misreads stacked x_1^i with no rule.
+        if r"\overline{" in r.latex:
+            def _fix_fake_ov(m: re.Match[str]) -> str:
+                has_ru = any(ru.bbox.height <= 1.5 and r.bbox[0] - 1 <= ru.bbox.cx <= r.bbox[2] + 1
+                             and r.bbox[1] - 2 <= ru.bbox.cy <= r.bbox[3] + 2
+                             and ru.bbox.y0 > r.reps_y + 0.5 * body_for_ss
+                             for ru in page.rules)
+                if has_ru:
+                    return m.group(0)
+                return f"{m.group(1)}_{{{m.group(3)}}}^{{{m.group(2)}}}"
+            r.latex = re.sub(r"([A-Za-z])\s*\\overline\{([A-Za-z0-9]+)\}\s*([0-9]+)", _fix_fake_ov, r.latex)
 
     # Fold stray 6pt superscripts (e.g. "n" of \mathbb{N}^n left as an orphan
     # glyph right beside a display region) back into that display region.
@@ -2347,6 +2593,85 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                         sup_merged = True
                         break
             if sup_merged:
+                break
+
+    # Reunite an inline region whose superscript has unclosed '(' (e.g.
+    # ^{\mathrm{Gal}(\mathbb{Q}(\sqrt[3]{2}}) with the abutting closing piece
+    # ")/ \mathbb{Q}) = ...".
+    gal_merged = True
+    while gal_merged:
+        gal_merged = False
+        for i, a in enumerate(regions):
+            if a.style != "inline" or a.latex.count("(") <= a.latex.count(")"):
+                continue
+            if not re.search(r"\^\{(?:[^{}]|\{[^{}]*\})*\((?:[^{}]|\{[^{}]*\})*\}$", a.latex.rstrip()):
+                continue
+            for j, b in enumerate(regions):
+                if i == j or b.style != "inline":
+                    continue
+                if abs(b.reps_y - a.reps_y) <= 0.5 * body_for_ss and -1.0 <= b.bbox[0] - a.bbox[2] <= 3.0 and b.latex.lstrip().startswith(")"):
+                    ags = [glyph_by_id[gid] for gid in a.glyph_ids if gid in glyph_by_id]
+                    bgs = [glyph_by_id[gid] for gid in b.glyph_ids if gid in glyph_by_id]
+                    pack = sorted(ags + bgs, key=lambda g: g.x)
+                    ub = BBox.union([g.bbox for g in pack])
+                    rs = [ru for ru in page.rules if ub.x0 - 0.5 <= ru.bbox.cx <= ub.x1 + 0.5 and ub.y0 - 2.0 <= ru.bbox.cy <= ub.y1 + 2.0]
+                    lt, cf, st, sp, ur, uk = _parse_and_build(page, pack, rs, Style.TEXT)
+                    if lt:
+                        lt = re.sub(
+                            r"(\^\{(?:[^{}]|\{[^{}]*\})*)\}\s*\)\s*_\{(/\s*\\mathbb\{[A-Z]+\}\s*\))\}",
+                            r"\1)\2}",
+                            lt,
+                        )
+                        a.glyph_ids = [g.id for g in pack]
+                        a.bbox = tuple(ub.as_list())
+                        a.latex = lt
+                        a.confidence = cf; a.structural_confidence = st; a.spacing_confidence = sp
+                        a.unresolved = ur; a.unknown_nodes = uk
+                        a.reps_y = _pick_rep_y(pack, a.reps_y)
+                        a.reps_x = float(ub.x0)
+                        del regions[j]
+                        gal_merged = True
+                        break
+            if gal_merged:
+                break
+
+    # Fold small script-only inline fragments (e.g. ", ..., i" of a_{i_1,...,i_n})
+    # that lie horizontally inside an existing display region on the same line.
+    disp_sub_merged = True
+    while disp_sub_merged:
+        disp_sub_merged = False
+        for i, a in enumerate(regions):
+            if a.style != "inline":
+                continue
+            a_gs = [glyph_by_id[gid] for gid in a.glyph_ids if gid in glyph_by_id]
+            if not a_gs or max(g.size for g in a_gs) >= 0.85 * body_for_ss:
+                continue
+            for j, b in enumerate(regions):
+                if i == j or b.style != "display":
+                    continue
+                if (b.source != "cases-reconstruction"
+                        and abs(a.reps_y - b.reps_y) <= 0.55 * body_for_ss
+                        and b.bbox[0] < a.bbox[0] and a.bbox[2] < b.bbox[2]
+                        and b.bbox[1] - 4.0 <= a.bbox[1] and a.bbox[3] <= b.bbox[3] + 4.0):
+                    b_gs = [glyph_by_id[gid] for gid in b.glyph_ids if gid in glyph_by_id]
+                    pack = sorted(b_gs + a_gs, key=lambda g: g.x)
+                    ub = BBox.union([g.bbox for g in pack])
+                    rs = [ru for ru in page.rules
+                          if ub.x0 - 0.5 <= ru.bbox.cx <= ub.x1 + 0.5
+                          and ub.y0 - 2.0 <= ru.bbox.cy <= ub.y1 + 2.0]
+                    late, conf, st, sp, unres, unk = _parse_and_build(page, pack, rs, Style.DISPLAY)
+                    if late:
+                        b.glyph_ids = [g.id for g in pack]
+                        b.bbox = tuple(ub.as_list())
+                        b.latex = late
+                        b.confidence = conf; b.structural_confidence = st; b.spacing_confidence = sp
+                        b.unresolved = unres; b.unknown_nodes = unk
+                        b.reps_y = _pick_rep_y(pack, b.reps_y)
+                        b.reps_x = float(ub.x0)
+                        del regions[i]
+                        disp_sub_merged = True
+                        break
+            if disp_sub_merged:
                 break
 
     for i, r in enumerate(regions):

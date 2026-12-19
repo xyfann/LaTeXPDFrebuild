@@ -245,6 +245,11 @@ def sanitize_math_unicode(latex: str) -> str:
         r"\\sum\\limits_{\1,",
         s,
     )
+    s = re.sub(
+        r"=\s*_\{([^{}]+(?:\{[^{}]*\}[^{}]*)*)\}\s*\\sum\\limits_\{,",
+        r"= \\sum\\limits_{\1,",
+        s,
+    )
     # pdfmath sometimes puts both lower limits of "\sum_{i=1}^m \sum_{j=1}^n"
     # under the first \sum and leaves the second \sum with no lower limit.
     s = re.sub(
@@ -275,6 +280,13 @@ def sanitize_math_unicode(latex: str) -> str:
         r"\\bigl(\1\\bigr)",
         s,
         flags=re.DOTALL,
+    )
+    # Unwrap braced norm bars like "{\vert \alpha \vert}^{2}" -> "\vert \alpha \vert^{2}"
+    # so the superscript sits at the natural bar height rather than 0.9pt higher.
+    s = re.sub(
+        r"\{\s*(\\(?:vert|lvert|\|)\s*(?:[^{}]|\{[^{}]*\})*?\s*\\(?:vert|rvert|\|))\s*\}\s*([_^])",
+        r"\1\2",
+        s,
     )
     return s
 
@@ -357,7 +369,7 @@ def row_to_latex(row, body_size: float, *, with_spaces: bool = True) -> str:
                 prefix = (r"\displaystyle "
                           if (it.style == "display" or "displaystyle" in getattr(it, "flags", ()))
                           else "")
-                if getattr(it, "source", "") == "cases-reconstruction":
+                if getattr(it, "source", "") in ("cases-reconstruction", "vector-rows-rebuilt"):
                     box = r"\hbox{$%s%s$}" % (prefix, latex)
                 else:
                     box = (r"\hbox to %.3fpt{$%s%s$}" %
