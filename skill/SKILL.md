@@ -1,63 +1,45 @@
 ---
 name: pdfrebuild
-description: 用本地 pdfrebuild 包把“LaTeX 生成的 born-digital PDF”逆向还原为 LaTeX / Markdown / 报告，并做逐字形 roundtrip 验证。只适用于 LaTeX 引擎生成的 PDF，不适用于扫描件或任意 PDF。
-whenToUse: 当用户要求把 PDF 还原为 LaTeX/TeX 源码、PDF 反编译、从 LaTeX 生成的讲义/论文恢复数学公式与结构、或验证 LaTeX→PDF 的等价重建时，先调用 pdfrebuild；不要先用 OCR/视觉模型或 pdftotext 猜公式。
+description: 本地装有实验性小工具 pdfrebuild（能力有限）：仅适合将传统单栏 LaTeX 数学 PDF 转成 TeX/MD，不支持扫描件、双栏、TiKZ 或商业字体。
 user-invocable: true
 ---
 
-# pdfrebuild：LaTeX 生成 PDF 的确定性逆向
+# pdfrebuild：单栏 LaTeX PDF 的确定性逆向（实验性 CLI）
 
-包已用 editable install 装在当前 Python 环境；任意目录可用
-`python -m pdfrebuild`（本机 `Scripts` 目录不在 PATH，故优先用 `-m`）。
+包已装在当前 Python 环境，仅在任务明确属于传统单栏 LaTeX PDF 逆向时按需调用
+`python -X utf8 -m pdfrebuild`（本机 `Scripts` 不在 PATH，优先用 `-m`）。
 
 ## 先检查范围
 
 ```powershell
-python -m pdfrebuild inspect "<pdf>"
+python -X utf8 -m pdfrebuild inspect "<pdf>"
 ```
 
 只有 producer/creator 表明由 `pdfTeX` / `XeTeX` / `LuaTeX` / `dvipdfmx` 等
-TeX 引擎生成时才继续。`NotLatexGeneratedError` / 非零退出说明它不是
-LaTeX 生成的原生数字 PDF——不要把它当 OCR 工具继续跑，直接告诉用户
-不在支持范围。
+TeX 引擎生成时才继续。`NotLatexGeneratedError` / 非零退出说明不在支持范围。
 
 ## 转换
 
 ```powershell
-python -m pdfrebuild convert "<pdf 或目录>" --out "<新输出目录>" --name "<可选 stem>"
+python -X utf8 -m pdfrebuild convert "<pdf 或目录>" --out "<新输出目录>" --name "<可选 stem>"
 ```
 
-- 只选用户指定的 `Lecture*.pdf` 等输入；不要连带处理同一目录里无关的原书 PDF。
+- 只选用户指定输入，不要连带处理目录里无关文件。
 - 输出：`<stem>.tex`、`<stem>.md`、`<stem>.report.json`、`<stem>.verify.pdf`。
 - 已有文件不覆盖：输出放新目录或新前缀。
-- CLI 退出 0 才算通过；非 0 表示被拒绝、编译失败或 roundtrip 未通过。
 
-## 必须读报告，不要只信退出码
+## 读取报告验收
 
 读 `<stem>.report.json` 的：
 
-- `summary.roundtrip_passed` 与 `summary.roundtrip_verdicts`；
-- `verification.pages[*].verdict` / `max_offset_pt` / `mismatch_count`；
-- 每页 `warnings`、`math[*].unresolved` / `unknown_nodes`；报告的 bbox 是
-  页面左上角坐标。
-
-通过标准是逐页字形（字符、字体、字号、位置）和 rule 在公差内一致
-（默认 1.75 TeX pt，约 0.6 mm）。若 `roundtrip_passed == false`，如实报告
-失败的页和偏移，不要把 `.tex/.md` 说成已完成。需要人工复查时指出 page/bbox。
-
-独立验证已有重建：
-
-```powershell
-python -m pdfrebuild verify "<original.pdf>" "<rebuilt.pdf>"
-```
+- `summary.semantic_passed` / `summary.semantic_verdicts`（数学语义与规则一致性）；
+- `summary.roundtrip_passed` / `summary.roundtrip_verdicts`（1.75pt 严格几何一致）；
+- `summary.md_defects` / `markdown_audit`（MD 公式/矩阵/括号自检）；
+- 每页 `warnings`、`math[*].unresolved`。若未通过，如实报告页码与失配数。
 
 ## 当前能力与边界
 
-- 能处理：普通正文、标题、定理/列举、行内/行间公式、分式、上下标、
-  大型运算符、根号、矩阵、重音、简单 Xy-pic 三角交换图。
-- 不能保证：复杂 TikZ/pgfplots 等矢量图、图片、任意 Xy-pic 图、自定义字体、
-  多栏/复杂版式。复杂 TikZ 测试目前会 roundtrip 失败（CHECK 退出 1），
-  不要声称支持；需要向用户说明未解决并引用报告。
-- 不恢复原 `.tex` 源码；LaTeX→PDF 多对一，只产出一个可编译的等价代表。
-- 这是本地包，不依赖 DSH；没有需要批准的网络/云端步骤。
-
+- 适用：单栏 `CM` / `LM` / `ctex` 中文数学 PDF，含分式、上下标、大算符、根号、矩阵、`cases`、`\xymatrix` 交换图及网格/三线表格转 MD。
+- 实验性部分适配：`unicode-math`（`LatinModernMath`，复杂根号仍可能失真）。
+- 不支持：扫描件/非 LaTeX PDF、双栏论文、Beamer、`tikz-cd`/Ti*k*Z/插图、`newpxmath` 等商业/独立编码字体。
+- 不恢复原 `.tex` 源码，只生成可编译的等价表示。
