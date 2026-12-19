@@ -237,6 +237,14 @@ def sanitize_math_unicode(latex: str) -> str:
     s = re.sub(r"-\s*\\to\s*\\sim\s*=", r"\\xrightarrow{\\cong}", s)
     # The same composite glyph is split when used as a relation: "\sim =".
     s = re.sub(r"\\sim\s*=", r"\\cong", s)
+    # pdfmath sometimes places the first atom of a wide \sum lower limit
+    # (e.g. i_1 in \sum_{i_1, ..., i_n >= 0}) before \sum, leaving the
+    # subscript starting with a comma.  Pull that atom back inside.
+    s = re.sub(
+        r"([A-Za-z](?:_\{[^{}]+\}|_[A-Za-z0-9])?)\s*\\sum\\limits_\{,",
+        r"\\sum\\limits_{\1,",
+        s,
+    )
     # \notin is drawn as a slash over the \in glyph.  pdfmath leaves the two
     # glyphs as the sequence "\in /"; restore the negated relation.  Only
     # compensate the measured relation-to-next-token gap when something
@@ -339,7 +347,9 @@ def row_to_latex(row, body_size: float, *, with_spaces: bool = True) -> str:
                 # The paragraph-level justification is deliberately disabled,
                 # so this is the only place where a formula's inter-atom
                 # spacing can absorb the original line's stretch.
-                prefix = r"\displaystyle " if it.style == "display" else ""
+                prefix = (r"\displaystyle "
+                          if (it.style == "display" or "displaystyle" in getattr(it, "flags", ()))
+                          else "")
                 if getattr(it, "source", "") == "cases-reconstruction":
                     box = r"\hbox{$%s%s$}" % (prefix, latex)
                 else:

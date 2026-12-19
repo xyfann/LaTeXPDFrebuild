@@ -824,16 +824,30 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                        if ln.math_ratio < 0.45 and len(ln.glyphs) > 5]
         pruned: list[EquationRegion] = []
         for eq in displays:
+            eq_gs = [glyph_by_id[i] for i in eq.glyph_ids if i in glyph_by_id]
+            eq_body_ys = [g.y for g in eq_gs
+                          if g.size >= 0.85 * text_body
+                          and not (g.font.base_name or "").startswith("CMEX")
+                          and not _is_accent_glyph(g)]
+            eq_min_body_y = min(eq_body_ys) if eq_body_ys else eq.bbox.y0
             keep = []
             for gid in eq.glyph_ids:
                 g = glyph_by_id.get(gid)
                 if g is None:
                     continue
                 foreign = False
-                if g.size < 0.9 * text_body:
+                is_cmex_op = (g.font.base_name or "").startswith("CMEX")
+                if g.size < 0.9 * text_body or _is_accent_glyph(g):
                     for ln in prose_lines:
                         dy = g.y - ln.baseline
                         if (0.0 < dy <= 0.55 * text_body
+                                and ln.bbox.x0 - 2.0 <= g.x <= ln.bbox.x1 + 2.0):
+                            foreign = True
+                            break
+                elif is_cmex_op and eq_min_body_y - g.y > 1.2 * text_body:
+                    for ln in prose_lines:
+                        dy = g.y - ln.baseline
+                        if (0.0 < dy <= 1.0 * text_body
                                 and ln.bbox.x0 - 2.0 <= g.x <= ln.bbox.x1 + 2.0):
                             foreign = True
                             break
@@ -1313,7 +1327,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                         # CMEX glyph's y is near top or bottom; also check b.bbox vertically
                         vgap_box = max(0.0, b.bbox[1] - a.bbox[3], a.bbox[1] - b.bbox[3])
                         v_eff = min(vgap, vgap_box)
-                        if ox >= -3.0 and v_eff <= 0.7 * body_for_size:
+                        if ox >= -6.5 and v_eff <= 0.7 * body_for_size:
                             if best_v is None or v_eff < best_v:
                                 best_v, best_j = v_eff, j
                 if best_j is not None:
@@ -1431,12 +1445,18 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             others = group_fr[1:]
             ids = sorted({x for r0 in group_fr for x in r0.glyph_ids})
             gs = [glyph_by_id[x] for x in ids if x in glyph_by_id]
+            # An underline on line 1 (e.g. \underline{v}) above line 2 must not
+            # weld two full-size text lines into a matrix.  A real inline
+            # fraction has script-size (<0.85*body) entries or tight spacing.
+            if (max(r0.reps_y for r0 in group_fr) - min(r0.reps_y for r0 in group_fr) > 0.65 * body_for_size
+                    and all(g.size >= 0.85 * body_for_size for g in gs)):
+                continue
             ub = BBox.union([g.bbox for g in gs])
             rs = [r0 for r0 in page.rules
                   if ub.x0 - 0.5 <= r0.bbox.cx <= ub.x1 + 0.5
                   and ub.y0 - 2.0 <= r0.bbox.cy <= ub.y1 + 2.0]
             late, conf, st, sp, unres, unk = _parse_and_build(page, gs, rs, Style.TEXT)
-            if not late:
+            if not late or r"\frac" not in late:
                 continue
             a.glyph_ids = ids
             a.bbox = tuple(ub.as_list())
@@ -1513,7 +1533,11 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             y, n = Counter(ys).most_common(1)[0]
             if (len(ys) >= 20 and n >= 2) or (n >= 3 and n >= 0.5 * len(ys)):
                 r.reps_y = float(y)
-            if len(ys) >= 20 and "\\limits" in r.latex:
+            if len(ys) >= 20 and "\\limits" in r.latex and any(
+                (g.font.base_name or "").startswith("CMEX")
+                and g.y - r.reps_y >= 10.5
+                for g in rgs0
+            ):
                 # A wide formula with forced limits is display style even if
                 # the inline detector missed it.
                 r.style = "display"
@@ -1753,8 +1777,7 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         r.glyph_ids = ids
         r.bbox = tuple(ub.as_list())
         r.latex = late
-        r.reps_y = float(max(g.y for g in gs
-                             if g.size >= 0.85 * top_size))
+        r.reps_y = _pick_rep_y(gs, r.reps_y)
         owned.update(g.id for g in added)
 
     # Accent glyphs are often the only non-text-font glyph in a short inline
@@ -1835,16 +1858,22 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             last = rgs[-1]
             base_name = (last.font.base_name or "")
             if ((last.unicode or "") == "-"
-                    and base_name.startswith(("CMTI", "CMR", "LMRoman"))):
+                    and base_name.startswith(("CMTI", "CMR", "CMBX", "CMCSC", "LMRoman"))):
                 has_right_prose = any(
                     g.id not in owned_all
-                    and (g.font.base_name or "").startswith(("CMTI", "CMR", "LMRoman"))
+                    and (g.font.base_name or "").startswith(("CMTI", "CMR", "CMBX", "CMCSC", "LMRoman"))
                     and (g.unicode or "").isalpha()
                     and abs(g.y - last.y) <= 0.3 * last.size
                     and -0.5 <= g.x - (last.x + last.width) <= 0.45 * last.size
                     for g in all_glyphs
                 )
-                if has_right_prose:
+                at_line_end = not any(
+                    g is not last
+                    and abs(g.y - last.y) <= 0.3 * last.size
+                    and g.x > last.x + last.width - 0.5
+                    for g in all_glyphs
+                )
+                if has_right_prose or at_line_end:
                     owned_all.discard(last.id)
                     rgs.pop()
                     popped = True
@@ -1854,10 +1883,10 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             first = rgs[0]
             base_name = (first.font.base_name or "")
             if ((first.unicode or "") == "-"
-                    and base_name.startswith(("CMTI", "CMR", "LMRoman"))):
+                    and base_name.startswith(("CMTI", "CMR", "CMBX", "CMCSC", "LMRoman"))):
                 has_left_prose = any(
                     g.id not in owned_all
-                    and (g.font.base_name or "").startswith(("CMTI", "CMR", "LMRoman"))
+                    and (g.font.base_name or "").startswith(("CMTI", "CMR", "CMBX", "CMCSC", "LMRoman"))
                     and (g.unicode or "").isalpha()
                     and abs(g.y - first.y) <= 0.3 * first.size
                     and -0.5 <= first.x - (g.x + g.width) <= 0.45 * first.size
@@ -1903,11 +1932,16 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                      key=lambda g: g.x)
         cand_glyphs = []
         first = rgs[0]
+        last = rgs[-1]
         if first.size < 0.62 * body_for_ss and r.reps_y - (first.y + first.height) > 2.5:
             cand_glyphs.append(first)
+        if (last is not first and last.size < 0.85 * body_for_ss
+                and r.reps_y - last.y > 0.55 * body_for_ss):
+            cand_glyphs.append(last)
         for g in rgs:
             if (g is not first and g.size < 0.85 * body_for_ss
                     and (g.unicode or "") == "∼"
+                    and g is not last
                     and r.reps_y - g.y > 0.55 * body_for_ss):
                 cand_glyphs.append(g)
         for cg in cand_glyphs:
@@ -1916,10 +1950,22 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             for o in regions:
                 if o is r or o.style != "inline":
                     continue
-                if cg is not first and r"\to" not in o.latex and r"\xrightarrow" not in o.latex:
-                    continue
+                if cg is not first:
+                    if (cg.unicode or "") == "∼":
+                        if r"\to" not in o.latex and r"\xrightarrow" not in o.latex:
+                            continue
+                    else:
+                        # Trailing script hanging over a big operator below
+                        # (e.g. upper limit "s" of \prod below a line's ".").
+                        o_gs = [glyph_by_id[gid] for gid in o.glyph_ids if gid in glyph_by_id]
+                        if not any((g.font.base_name or "").startswith("CMEX")
+                                   and (g.unicode or "") in "∑∏⨁⋂⋃∫"
+                                   and abs(cg.x - g.x) <= 0.8 * body_for_ss
+                                   and 0.0 <= cg.y - g.y <= 5.0
+                                   for g in o_gs):
+                            continue
                 if (o.bbox[0] - 2.0 <= cg.x <= o.bbox[2] + 4.0
-                        and 0.0 <= cg.y - o.reps_y <= 0.9 * body_for_ss):
+                        and 0.0 <= cg.y - o.reps_y <= 1.15 * body_for_ss):
                     d = abs(cg.y - o.bbox[3]) + max(0.0, cg.x - o.bbox[2])
                     if best_dist is None or d < best_dist:
                         best_dist, target = d, o
@@ -1998,6 +2044,63 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         inner = [g for g in rgs if mx0 <= g.x <= mx1 and not (g.font.base_name or "").startswith("CMEX")]
         if len(inner) >= 2 and all(g.size < 0.85 * body_for_ss for g in inner):
             r.latex = r.latex.replace(r"\begin{matrix}", r"\begin{smallmatrix}").replace(r"\end{matrix}", r"\end{smallmatrix}")
+
+    # Merge stacked CMEX delimiter pieces (e.g. a second "|" directly over
+    # another CMEX "|" in \Bigm\vert) and mark display-tall inline operators
+    # (\bigcap/\sum sitting >=9.5pt above baseline with \limits) so emit uses
+    # \displaystyle instead of \textstyle.
+    cmex_stack_changed = True
+    while cmex_stack_changed:
+        cmex_stack_changed = False
+        for i, a in enumerate(regions):
+            if a.style != "inline" or len(a.glyph_ids) != 1:
+                continue
+            ag = glyph_by_id.get(a.glyph_ids[0])
+            if not ag or not (ag.font.base_name or "").startswith("CMEX") or (ag.unicode or "") != "|":
+                continue
+            for j, b in enumerate(regions):
+                if i == j or b.style != "inline":
+                    continue
+                b_bars = [glyph_by_id[gid] for gid in b.glyph_ids
+                          if gid in glyph_by_id
+                          and (glyph_by_id[gid].font.base_name or "").startswith("CMEX")
+                          and (glyph_by_id[gid].unicode or "") == "|"]
+                if any(abs(ag.x - bg.x) <= 1.5 and abs(ag.y - bg.y) <= 12.0 for bg in b_bars):
+                    b.glyph_ids = sorted(set(b.glyph_ids) | set(a.glyph_ids))
+                    gs = [glyph_by_id[gid] for gid in b.glyph_ids if gid in glyph_by_id]
+                    b.bbox = tuple(BBox.union([g.bbox for g in gs]).as_list())
+                    del regions[i]
+                    cmex_stack_changed = True
+                    break
+            if cmex_stack_changed:
+                break
+
+    for r in regions:
+        rgs = [glyph_by_id[gid] for gid in r.glyph_ids if gid in glyph_by_id]
+        if r.style == "inline" and r"\limits" in r.latex:
+            has_body_base = any(
+                g.size >= 0.85 * body_for_ss and not (g.font.base_name or "").startswith("CMEX")
+                for g in rgs
+            )
+            if has_body_base and any((g.font.base_name or "").startswith("CMEX")
+                                     and (g.unicode or "") in "∑∏⨁⋂⋃∫"
+                                     and g.y - r.reps_y >= 10.5 for g in rgs):
+                if "displaystyle" not in r.flags:
+                    r.flags.append("displaystyle")
+        # Restore single-sided tall CMEX braces/delimiters split across prose.
+        has_cmex_lbrace = any((g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "{" for g in rgs)
+        has_cmex_rbrace = any((g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "}" for g in rgs)
+        has_cmex_bar = any((g.font.base_name or "").startswith("CMEX") and (g.unicode or "") == "|" for g in rgs)
+        if has_cmex_lbrace and not has_cmex_rbrace and r"\{" in r.latex and r"\left\{" not in r.latex:
+            r.latex = r.latex.replace(r"\{", r"\left\{", 1) + r" \right."
+        elif has_cmex_rbrace and not has_cmex_lbrace and r"\}" in r.latex and r"\right\}" not in r.latex:
+            idx_rb = r.latex.rfind(r"\}")
+            if idx_rb >= 0:
+                r.latex = r.latex[:idx_rb] + r"\Biggl\}" + r.latex[idx_rb + 2:]
+        if has_cmex_bar and r"\vert" in r.latex:
+            idx_v = r.latex.find(r"\vert")
+            repl_v = r"\bigm\vert" if r.latex[:idx_v].strip() else r"\big\vert"
+            r.latex = r.latex[:idx_v] + repl_v + r.latex[idx_v + 5:]
 
     for i, r in enumerate(regions):
         r.id = i
