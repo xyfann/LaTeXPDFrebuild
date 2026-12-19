@@ -166,7 +166,7 @@ def _render_glyph_slice_md(a: PageAnalysis, gs: list[Any], body_size: float) -> 
     parts: list[str] = []
     cur_math: list[Any] = []
     cur_cjk: list[Any] = []
-    page_proxy = SimpleNamespace(page=a.page, width=a.width, height=a.height, rules=a.rules, glyphs=a.glyphs)
+    page_proxy = SimpleNamespace(page=a.page, width=a.width, height=a.height, rules=a.rules, glyphs=a.glyphs, warnings=[])
 
     def _flush_m() -> None:
         if not cur_math:

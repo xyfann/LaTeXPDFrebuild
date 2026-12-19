@@ -131,8 +131,8 @@ class UnitTests(unittest.TestCase):
         def _tg(gid, ch, x, y, sz=12.0, fam="lmr", base="LMRoman12-Regular"):
             return SimpleNamespace(id=gid, unicode=ch, x=x, y=y, width=6.0, height=10.0,
                                    size=sz, font=SimpleNamespace(base_name=base, family=fam))
-        title1 = Row(baseline=720.0, items=[_tg(1, "L", 72, 720, 14.0), _tg(2, "E", 80, 720, 14.0), _tg(3, "C", 88, 720, 14.0)])
-        title2 = Row(baseline=702.0, items=[_tg(4, "T", 72, 702, 14.0), _tg(5, "W", 80, 702, 14.0), _tg(6, "O", 88, 702, 14.0)])
+        title1 = Row(baseline=720.0, items=[_tg(1, "L", 72, 720, 14.0), _tg(2, "E", 78, 720, 14.0), _tg(3, "C", 84, 720, 14.0)])
+        title2 = Row(baseline=702.0, items=[_tg(4, "T", 72, 702, 14.0), _tg(5, "W", 78, 702, 14.0), _tg(6, "O", 84, 702, 14.0)])
         tbl_rules = [
             SimpleNamespace(x0=190.0, y0=500.0, x1=190.4, y1=520.0),
             SimpleNamespace(x0=190.0, y0=480.0, x1=190.4, y1=500.0),
