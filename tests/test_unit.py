@@ -5,7 +5,7 @@ from pathlib import Path
 import pymupdf as fitz
 
 from types import SimpleNamespace
-from pdfrebuild.analyze import PageAnalysis, Region, Row, normalise_lm_unicodes
+from pdfrebuild.analyze import PageAnalysis, Region, Row, _map_ot_math_glyph, normalise_lm_unicodes
 from pdfrebuild.diagram import _direction
 from pdfrebuild.document import NotLatexGeneratedError, _is_latex_generated, inspect_pdf
 from pdfrebuild.emit import LayoutMetrics, normalise_math_latex, render_document_latex, restore_matrix_ampersands
@@ -154,6 +154,34 @@ class UnitTests(unittest.TestCase):
         self.assertIn("# LEC TWO", md)
         self.assertIn("| A | B |\n| --- | --- |\n| 1 | 2 |", md)
         self.assertIn("so $x = y .$", md)
+
+    def test_unicode_math_booktabs_eqtag_and_codeblock(self):
+        self.assertEqual(_map_ot_math_glyph("\u210e")[:4], ("cmmi", "OML", "italic", "h"))
+        self.assertEqual(_map_ot_math_glyph("∈")[:4], ("cmsy", "OMS", "normal", "element"))
+        self.assertEqual(_map_ot_math_glyph("⩾")[:4], ("amsa", "AMSA", "normal", "greaterorequalslant"))
+        def _g(gid, ch, x, y, fam="lmr", base="LMRoman12-Regular"):
+            return SimpleNamespace(id=gid, unicode=ch, x=x, y=y, width=6.0, height=10.0,
+                                   size=12.0, font=SimpleNamespace(base_name=base, family=fam))
+        bt_rules = [
+            SimpleNamespace(x0=70.0, y0=600.0, x1=320.0, y1=601.0),
+            SimpleNamespace(x0=70.0, y0=540.0, x1=320.0, y1=541.0),
+        ]
+        hdr = Row(baseline=585.0, items=[_g(1, "X", 80, 585), _g(2, "Y", 220, 585)])
+        r1 = Row(baseline=555.0, items=[_g(3, "1", 80, 555), _g(4, "2", 220, 555)])
+        eq_row = Row(baseline=480.0, items=[
+            Region(id=1, page=1, style="display", bbox=(200.0, 475.0, 280.0, 490.0),
+                   glyph_ids=[], latex="a = b", confidence=1.0, structural_confidence=1.0,
+                   spacing_confidence=1.0, reps_y=480.0, reps_x=200.0),
+            _g(5, "(", 480, 480), _g(6, "1", 486, 480), _g(7, ")", 492, 480),
+        ])
+        c1 = Row(baseline=400.0, items=[_g(8, "x", 72, 400, fam="cmtt", base="CMTT12"), _g(9, "=", 80, 400, fam="cmtt", base="CMTT12")])
+        c2 = Row(baseline=385.0, items=[_g(10, "y", 72, 385, fam="cmtt", base="CMTT12"), _g(11, ";", 80, 385, fam="cmtt", base="CMTT12")])
+        pa = PageAnalysis(page=1, width=600.0, height=800.0, glyphs=[], rules=bt_rules, regions=[],
+                          rows=[hdr, r1, eq_row, c1, c2])
+        md = render_markdown([pa], {}, source_name="bt.pdf", body_size=12.0)
+        self.assertIn("| X | Y |\n| --- | --- |\n| 1 | 2 |", md)
+        self.assertIn(r"a = b \tag{1}", md)
+        self.assertIn("```\nx=\ny;\n```", md)
 
 
 if __name__ == "__main__":

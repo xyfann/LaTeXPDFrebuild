@@ -46,6 +46,12 @@ class Token:
         return f"{self.text!r} {self.font} {self.size:.2f} @({self.x:.2f},{self.y:.2f})"
 
 
+_OT_NORM_CHARS = {
+    "\u210e": "h", "⩽": "≤", "⩾": "≥", "∶": ":", "∣": "|",
+    "ℝ": "R", "ℚ": "Q", "ℤ": "Z", "ℕ": "N", "ℂ": "C", "ℙ": "P", "ℍ": "H",
+}
+
+
 def _semantic_key(t: Token, body: float) -> tuple[str, str, str]:
     """Token identity for semantic acceptance.
 
@@ -58,6 +64,28 @@ def _semantic_key(t: Token, body: float) -> tuple[str, str, str]:
     up = (t.font or "").upper()
     if not txt and "XY" in up:
         txt = "<XY>"
+    ot_style = ""
+    if len(txt) == 1:
+        cp = ord(txt)
+        if txt in ("ℝ", "ℚ", "ℤ", "ℕ", "ℂ", "ℙ", "ℍ"):
+            txt = _OT_NORM_CHARS[txt]
+            ot_style = "bb"
+        elif txt in _OT_NORM_CHARS:
+            txt = _OT_NORM_CHARS[txt]
+        elif 0x1D400 <= cp <= 0x1D419:
+            txt = chr(ord("A") + cp - 0x1D400); ot_style = "bold"
+        elif 0x1D41A <= cp <= 0x1D433:
+            txt = chr(ord("a") + cp - 0x1D41A); ot_style = "bold"
+        elif 0x1D434 <= cp <= 0x1D44D:
+            txt = chr(ord("A") + cp - 0x1D434)
+        elif 0x1D44E <= cp <= 0x1D467:
+            txt = chr(ord("a") + cp - 0x1D44E)
+        elif 0x1D538 <= cp <= 0x1D551:
+            txt = chr(ord("A") + cp - 0x1D538); ot_style = "bb"
+        elif 0x1D6FC <= cp <= 0x1D71B:
+            from .analyze import _GREEK_ITALIC_MAP
+            if txt in _GREEK_ITALIC_MAP:
+                txt = _GREEK_ITALIC_MAP[txt][1]
     if t.size < 0.58 * body:
         tier = "scriptscript"
     elif t.size < 0.85 * body:
@@ -66,7 +94,7 @@ def _semantic_key(t: Token, body: float) -> tuple[str, str, str]:
         tier = "body"
     else:
         tier = "large"
-    style = ""
+    style = ot_style
     if any(c.isalpha() for c in txt):
         if "MSBM" in up: style = "bb"
         elif "EUFM" in up or "EUFB" in up: style = "frak"

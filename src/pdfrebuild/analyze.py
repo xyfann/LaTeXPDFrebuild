@@ -19,6 +19,7 @@ from pdfmath.detection.equations import (
 from pdfmath.detection.inline import find_inline_math
 from pdfmath.extraction.model import PageExtract, Rule
 from pdfmath.fonts.mathparams import Style
+from pdfmath.fonts.symbols import AtomClass, Role
 from pdfmath.latex.serializer import to_latex
 from pdfmath.parse.driver import parse_region
 
@@ -32,7 +33,128 @@ MATH_FAMILIES = {
 
 # Family name fragments seen in xdvipdfmx documents (Latin Modern subsets are
 # reported by pdfmath after normalisation; keep a few defensive aliases).
-MATH_FAMILY_HINTS = ("cmmi", "cmsy", "cmex", "msam", "msbm", "eufm", "stmary", "xy")
+MATH_FAMILY_HINTS = (
+    "cmmi", "cmsy", "cmex", "msam", "msbm", "eufm", "stmary", "xy",
+    "latinmodernmath", "xitsmath", "stixtwomath", "cambriamath", "asanamath", "libertinusmath",
+)
+_OT_MATH_HINTS = (
+    "latinmodernmath", "xitsmath", "stixtwomath", "cambriamath", "asanamath", "libertinusmath",
+)
+_GREEK_ITALIC_MAP = {
+    "\U0001d6fc": ("alpha", "α"), "\U0001d6fd": ("beta", "β"), "\U0001d6fe": ("gamma", "γ"),
+    "\U0001d6ff": ("delta", "δ"), "\U0001d700": ("epsilon", "ε"), "\U0001d701": ("zeta", "ζ"),
+    "\U0001d702": ("eta", "η"), "\U0001d703": ("theta", "θ"), "\U0001d704": ("iota", "ι"),
+    "\U0001d705": ("kappa", "κ"), "\U0001d706": ("lambda", "λ"), "\U0001d707": ("mu", "μ"),
+    "\U0001d708": ("nu", "ν"), "\U0001d709": ("xi", "ξ"), "\U0001d70b": ("pi", "π"),
+    "\U0001d70c": ("rho", "ρ"), "\U0001d70d": ("sigma1", "ς"), "\U0001d70e": ("sigma", "σ"),
+    "\U0001d70f": ("tau", "τ"), "\U0001d710": ("upsilon", "υ"), "\U0001d711": ("phi", "ϕ"),
+    "\U0001d712": ("chi", "χ"), "\U0001d713": ("psi", "ψ"), "\U0001d714": ("omega", "ω"),
+    "\U0001d716": ("epsilon1", "ϵ"), "\U0001d717": ("theta1", "ϑ"), "\U0001d719": ("phi1", "φ"),
+    "\U0001d71a": ("rho1", "ϱ"), "\U0001d71b": ("pi1", "ϖ"),
+}
+_GREEK_UPPER_UNI = {
+    "Γ": "Gamma", "Δ": "Delta", "Θ": "Theta", "Λ": "Lambda", "Ξ": "Xi",
+    "Π": "Pi", "Σ": "Sigma", "Υ": "Upsilon", "Φ": "Phi", "Ψ": "Psi", "Ω": "Omega",
+}
+_BB_SPECIAL = {"ℝ": "R", "ℚ": "Q", "ℤ": "Z", "ℕ": "N", "ℂ": "C", "ℙ": "P", "ℍ": "H"}
+_OT_SYMBOL_MAP = {
+    "(": ("cmr", "OT1", "normal", "parenleft", "(", AtomClass.OPEN, Role.DELIM_OPEN),
+    ")": ("cmr", "OT1", "normal", "parenright", ")", AtomClass.CLOSE, Role.DELIM_CLOSE),
+    "[": ("cmr", "OT1", "normal", "bracketleft", "[", AtomClass.OPEN, Role.DELIM_OPEN),
+    "]": ("cmr", "OT1", "normal", "bracketright", "]", AtomClass.CLOSE, Role.DELIM_CLOSE),
+    "{": ("cmsy", "OMS", "normal", "braceleft", "{", AtomClass.OPEN, Role.DELIM_OPEN),
+    "}": ("cmsy", "OMS", "normal", "braceright", "}", AtomClass.CLOSE, Role.DELIM_CLOSE),
+    "|": ("cmsy", "OMS", "normal", "bar", "|", AtomClass.ORD, Role.SYMBOL),
+    "∣": ("cmsy", "OMS", "normal", "bar", "|", AtomClass.REL, Role.SYMBOL),
+    "∤": ("msbm", "AMSB", "normal", "notbar", "∤", AtomClass.REL, Role.SYMBOL),
+    "+": ("cmr", "OT1", "normal", "plus", "+", AtomClass.BIN, Role.SYMBOL),
+    ",": ("cmmi", "OML", "italic", "comma", ",", AtomClass.PUNCT, Role.SYMBOL),
+    ".": ("cmmi", "OML", "italic", "period", ".", AtomClass.ORD, Role.SYMBOL),
+    "/": ("cmmi", "OML", "italic", "slash", "/", AtomClass.ORD, Role.SYMBOL),
+    "<": ("cmmi", "OML", "italic", "less", "<", AtomClass.REL, Role.SYMBOL),
+    "=": ("cmr", "OT1", "normal", "equal", "=", AtomClass.REL, Role.SYMBOL),
+    ">": ("cmmi", "OML", "italic", "greater", ">", AtomClass.REL, Role.SYMBOL),
+    ":": ("cmr", "OT1", "normal", "colon", ":", AtomClass.REL, Role.SYMBOL),
+    "∶": ("cmr", "OT1", "normal", "colon", ":", AtomClass.REL, Role.SYMBOL),
+    ";": ("cmr", "OT1", "normal", "semicolon", ";", AtomClass.PUNCT, Role.SYMBOL),
+    "−": ("cmsy", "OMS", "normal", "minus", "−", AtomClass.BIN, Role.SYMBOL),
+    "-": ("cmsy", "OMS", "normal", "minus", "−", AtomClass.BIN, Role.SYMBOL),
+    "±": ("cmsy", "OMS", "normal", "plusminus", "±", AtomClass.BIN, Role.SYMBOL),
+    "∓": ("cmsy", "OMS", "normal", "minusplus", "∓", AtomClass.BIN, Role.SYMBOL),
+    "×": ("cmsy", "OMS", "normal", "multiply", "×", AtomClass.BIN, Role.SYMBOL),
+    "⋅": ("cmsy", "OMS", "normal", "periodcentered", "⋅", AtomClass.BIN, Role.SYMBOL),
+    "∈": ("cmsy", "OMS", "normal", "element", "∈", AtomClass.REL, Role.SYMBOL),
+    "∉": ("cmsy", "OMS", "normal", "notin", "∉", AtomClass.REL, Role.SYMBOL),
+    "≠": ("cmsy", "OMS", "normal", "notequal", "≠", AtomClass.REL, Role.SYMBOL),
+    "≤": ("cmsy", "OMS", "normal", "lessequal", "≤", AtomClass.REL, Role.SYMBOL),
+    "≥": ("cmsy", "OMS", "normal", "greaterequal", "≥", AtomClass.REL, Role.SYMBOL),
+    "⩽": ("amsa", "AMSA", "normal", "lessorequalslant", "⩽", AtomClass.REL, Role.SYMBOL),
+    "⩾": ("amsa", "AMSA", "normal", "greaterorequalslant", "⩾", AtomClass.REL, Role.SYMBOL),
+    "⊆": ("cmsy", "OMS", "normal", "reflexsubset", "⊆", AtomClass.REL, Role.SYMBOL),
+    "⊇": ("cmsy", "OMS", "normal", "reflexsuperset", "⊇", AtomClass.REL, Role.SYMBOL),
+    "⊂": ("cmsy", "OMS", "normal", "propersubset", "⊂", AtomClass.REL, Role.SYMBOL),
+    "⊃": ("cmsy", "OMS", "normal", "propersuperset", "⊃", AtomClass.REL, Role.SYMBOL),
+    "→": ("cmsy", "OMS", "normal", "arrowright", "→", AtomClass.REL, Role.SYMBOL),
+    "⟶": ("cmsy", "OMS", "normal", "longrightarrow", "⟶", AtomClass.REL, Role.SYMBOL),
+    "←": ("cmsy", "OMS", "normal", "arrowleft", "←", AtomClass.REL, Role.SYMBOL),
+    "↦": ("cmsy", "OMS", "normal", "mapsto", "↦", AtomClass.REL, Role.SYMBOL),
+    "⇒": ("cmsy", "OMS", "normal", "arrowdblright", "⇒", AtomClass.REL, Role.SYMBOL),
+    "⇐": ("cmsy", "OMS", "normal", "arrowdblleft", "⇐", AtomClass.REL, Role.SYMBOL),
+    "⇔": ("cmsy", "OMS", "normal", "arrowdblboth", "⇔", AtomClass.REL, Role.SYMBOL),
+    "∑": ("cmex", "OMX", "normal", "summationtext", "∑", AtomClass.OP, Role.LARGE_OP),
+    "∏": ("cmex", "OMX", "normal", "producttext", "∏", AtomClass.OP, Role.LARGE_OP),
+    "⨆": ("cmex", "OMX", "normal", "unionsqtext", "⨆", AtomClass.OP, Role.LARGE_OP),
+    "∫": ("cmex", "OMX", "normal", "integraltext", "∫", AtomClass.OP, Role.LARGE_OP),
+    "√": ("cmsy", "OMS", "normal", "radical", "√", AtomClass.ORD, Role.RADICAL),
+    "′": ("cmsy", "OMS", "normal", "prime", "′", AtomClass.ORD, Role.SYMBOL),
+    "…": ("cmmi", "OML", "italic", "ellipsis", "…", AtomClass.ORD, Role.SYMBOL),
+    "⋯": ("cmsy", "OMS", "normal", "cdots", "⋯", AtomClass.ORD, Role.SYMBOL),
+    "̃": ("cmr", "OT1", "normal", "tilde", "̃", AtomClass.ORD, Role.ACCENT),
+    "̂": ("cmr", "OT1", "normal", "circumflex", "̂", AtomClass.ORD, Role.ACCENT),
+    "̄": ("cmr", "OT1", "normal", "macron", "̄", AtomClass.ORD, Role.ACCENT),
+    "∀": ("cmsy", "OMS", "normal", "universal", "∀", AtomClass.ORD, Role.SYMBOL),
+    "∃": ("cmsy", "OMS", "normal", "existential", "∃", AtomClass.ORD, Role.SYMBOL),
+    "∅": ("cmsy", "OMS", "normal", "emptyset", "∅", AtomClass.ORD, Role.SYMBOL),
+    "∞": ("cmsy", "OMS", "normal", "infinity", "∞", AtomClass.ORD, Role.SYMBOL),
+}
+
+
+def _map_ot_math_glyph(u: str) -> Optional[tuple[str, str, str, str, str, AtomClass, Role]]:
+    if not u:
+        return None
+    if u in _OT_SYMBOL_MAP:
+        return _OT_SYMBOL_MAP[u]
+    if u == "\u210e":
+        return ("cmmi", "OML", "italic", "h", "h", AtomClass.ORD, Role.SYMBOL)
+    if u in _GREEK_ITALIC_MAP:
+        gn, gu = _GREEK_ITALIC_MAP[u]
+        return ("cmmi", "OML", "italic", gn, gu, AtomClass.ORD, Role.SYMBOL)
+    if u in _GREEK_UPPER_UNI:
+        gn = _GREEK_UPPER_UNI[u]
+        return ("cmr", "OT1", "normal", gn, u, AtomClass.ORD, Role.SYMBOL)
+    if u in _BB_SPECIAL:
+        ch = _BB_SPECIAL[u]
+        return ("msbm", "MSBM", "double-struck", ch, ch, AtomClass.ORD, Role.SYMBOL)
+    cp = ord(u[0]) if len(u) == 1 else -1
+    if 0x30 <= cp <= 0x39:
+        dn = _DIGIT_NAMES[cp - 0x30]
+        return ("cmr", "OT1", "normal", dn, u, AtomClass.ORD, Role.SYMBOL)
+    if 0x1D434 <= cp <= 0x1D44D:
+        ch = chr(ord("A") + (cp - 0x1D434))
+        return ("cmmi", "OML", "italic", ch, ch, AtomClass.ORD, Role.SYMBOL)
+    if 0x1D44E <= cp <= 0x1D467:
+        ch = chr(ord("a") + (cp - 0x1D44E))
+        return ("cmmi", "OML", "italic", ch, ch, AtomClass.ORD, Role.SYMBOL)
+    if 0x1D400 <= cp <= 0x1D419:
+        ch = chr(ord("A") + (cp - 0x1D400))
+        return ("cmbx", "OT1", "bold", ch, ch, AtomClass.ORD, Role.SYMBOL)
+    if 0x1D41A <= cp <= 0x1D433:
+        ch = chr(ord("a") + (cp - 0x1D41A))
+        return ("cmbx", "OT1", "bold", ch, ch, AtomClass.ORD, Role.SYMBOL)
+    if 0x1D538 <= cp <= 0x1D551:
+        ch = chr(ord("A") + (cp - 0x1D538))
+        return ("msbm", "MSBM", "double-struck", ch, ch, AtomClass.ORD, Role.SYMBOL)
+    return None
 
 TEXT_FONT_FAMILIES = {
     "cmr": "rm", "cmti": "it", "cmbx": "bf", "cmcsc": "sc", "cmtt": "tt",
@@ -73,6 +195,12 @@ def glyph_text(g) -> str:
 _DIGIT_NAMES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 
 
+_FAM_TO_BASE = {
+    "cmmi": "CMMI10", "cmsy": "CMSY10", "cmex": "CMEX10",
+    "cmr": "CMR10", "cmbx": "CMBX10", "amsa": "MSAM10", "msbm": "MSBM10",
+}
+
+
 def normalise_lm_unicodes(page: PageExtract) -> None:
     """Make ``g.unicode`` follow ToUnicode for LMRoman Type0 glyphs in place."""
     for g in page.glyphs:
@@ -85,6 +213,21 @@ def normalise_lm_unicodes(page: PageExtract) -> None:
                 r = g.resolved
                 try:
                     g._resolved = replace(r, symbol=replace(r.symbol, unicode=sym))
+                except Exception:
+                    pass
+            continue
+        if any(h in base.lower() for h in _OT_MATH_HINTS):
+            u = g.unicode_from_pdf or g.unicode or ""
+            mapped = _map_ot_math_glyph(u)
+            if mapped is not None:
+                fam, enc, mv, gname, uni, atom, role = mapped
+                r = g.resolved
+                try:
+                    bname = _FAM_TO_BASE.get(fam, "CMMI10")
+                    new_font = replace(r.font, base_name=bname, family=fam, encoding=enc, mathvariant=mv)
+                    new_sym = replace(r.symbol, glyph=gname, unicode=uni, atom=atom, role=role, base=gname)
+                    g._resolved = replace(r, font=new_font, symbol=new_sym)
+                    g._is_ot_math = True
                 except Exception:
                     pass
             continue
@@ -2561,6 +2704,30 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     return m.group(0)
                 return f"{m.group(1)}_{{{m.group(3)}}}^{{{m.group(2)}}}"
             r.latex = re.sub(r"([A-Za-z])\s*\\overline\{([A-Za-z0-9]+)\}\s*([0-9]+)", _fix_fake_ov, r.latex)
+        # OpenType unicode-math radical '√' sits at the top of its bar so pdfmath
+        # sometimes emits \mathrm{\surd} [n] \overline{x} or a stacked matrix;
+        # rewrite to real \sqrt[n]{x} / \sqrt{x}.
+        if r"\mathrm{\surd}" in r.latex and r"\overline{" in r.latex:
+            r.latex = re.sub(
+                r"\\mathrm\{\\surd\}\s*([0-9]+)\s*\\overline\{([^{}]+(?:\{[^{}]*\}[^{}]*)*)\}",
+                r"\\sqrt[\1]{\2}",
+                r.latex,
+            )
+            r.latex = re.sub(
+                r"\\mathrm\{\\surd\}\s*\\overline\{([^{}]+(?:\{[^{}]*\}[^{}]*)*)\}",
+                r"\\sqrt{\1}",
+                r.latex,
+            )
+            r.latex = re.sub(
+                r"\\begin\{matrix\}\s*\\mathrm\{\\surd\}\s*([0-9]*)\s*\\\\\s*(?:(.+?),\s*)?\\overline\{([^{}]+(?:\{[^{}]*\}[^{}]*)*)\}(.*?)\s*\\end\{matrix\}",
+                lambda m: (
+                    (m.group(2) + " , " if m.group(2) else "")
+                    + (f"\\sqrt[{m.group(1)}]{{{m.group(3)}}}" if m.group(1) else f"\\sqrt{{{m.group(3)}}}")
+                    + m.group(4)
+                ),
+                r.latex,
+                flags=re.DOTALL,
+            )
 
     # Fold stray 6pt superscripts (e.g. "n" of \mathbb{N}^n left as an orphan
     # glyph right beside a display region) back into that display region.

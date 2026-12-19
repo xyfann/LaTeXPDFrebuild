@@ -26,6 +26,7 @@ DECL_BY_STYLE = {
     "rm": "",
     "it": r"\itshape",
     "bf": r"\bfseries",
+    "sl": r"\slshape",
     "sc": r"\scshape",
     "tt": r"\ttfamily",
     "sf": r"\sffamily",
@@ -103,6 +104,8 @@ def _style_of_glyph(g) -> str:
     base = getattr(g.font, "base_name", "") or ""
     if "LMRomanCaps" in base:
         return "sc"
+    if "LMRomanSlant" in base:
+        return "sl"
     bl = base.lower()
     if "simhei" in bl or "heiti" in bl:
         return "heiti"
@@ -113,8 +116,8 @@ def _style_of_glyph(g) -> str:
     fam = (g.font.family or "").lower()
     return {
         "cmr": "rm", "cmti": "it", "cmbx": "bf", "cmcsc": "sc", "cmtt": "tt",
-        "cmss": "sf", "lmr": "rm", "lmri": "it", "lmbx": "bf", "lmtt": "tt",
-        "lmss": "sf",
+        "cmsl": "sl", "cmss": "sf", "lmr": "rm", "lmri": "it", "lmbx": "bf",
+        "lmsl": "sl", "lmtt": "tt", "lmss": "sf",
     }.get(fam, "rm")
 
 
@@ -301,6 +304,13 @@ def sanitize_math_unicode(latex: str) -> str:
     # CJK inside \mathrm{...} selects Latin Modern and renders \uffff under XeTeX;
     # switch to \text{...} so xeCJK/ctex renders the CJK font cleanly.
     s = re.sub(r"\\mathrm\{([^}]*[\u4e00-\u9fff][^}]*)\}", r"\\text{\1}", s)
+    for u_ch, cmd in (
+        ("∉", r"\notin"), ("≠", r"\neq"), ("⟶", r"\longrightarrow"),
+        ("↦", r"\mapsto"), ("∣", r"\mid"), ("∶", ":"), ("⋯", r"\cdots"),
+        ("…", r"\ldots"), ("−", "-"), ("′", r"\prime"), ("∈", r"\in"),
+        ("⩽", r"\leqslant"), ("⩾", r"\geqslant"), ("∤", r"\nmid"),
+    ):
+        s = s.replace(r"\mathrm{" + u_ch + "}", cmd)
     return s
 
 
@@ -508,11 +518,21 @@ def render_document_latex(analyses: list[PageAnalysis], metrics: LayoutMetrics,
     lines.append("% Input is a LaTeX-generated PDF: " + source_name.replace("\n", " "))
     lines.append("% This is a layout-faithful reconstruction, not the original source.")
     lines.append(r"\documentclass[12pt]{article}")
-    lines.append(r"\usepackage{amsmath,amssymb}")
+    has_ot_math = any(
+        getattr(g, "_is_ot_math", False)
+        or any(h in (getattr(g.font, "base_name", "") or "").lower()
+               for h in ("latinmodernmath", "xitsmath", "stixtwomath", "cambriamath", "asanamath", "libertinusmath"))
+        for a in analyses for g in a.glyphs
+    )
     has_cjk = any("\u4e00" <= ch <= "\u9fff"
                   for a in analyses for g in a.glyphs for ch in (g.unicode or ""))
+    lines.append(r"\usepackage{amsmath,amssymb}")
+    if has_ot_math:
+        lines.append(r"\usepackage{unicode-math}")
     if has_cjk:
         lines.append(r"\usepackage[UTF8]{ctex}")
+    if has_ot_math and has_cjk:
+        lines.append(r"\setmathfont{Latin Modern Math}")
     if any(("\\llbracket" in r.latex or "\\rrbracket" in r.latex
             or "\u27e6" in r.latex or "\u27e7" in r.latex)
            for a in analyses for r in a.regions):

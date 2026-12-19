@@ -15,7 +15,7 @@ from typing import Any, Optional
 from pdfmath.fonts.mathparams import Style
 
 from .analyze import PageAnalysis, Region, Row, _parse_and_build
-from .emit import _item_edges, normalise_math_latex, restore_matrix_ampersands
+from .emit import _item_edges, _style_of_glyph, normalise_math_latex, restore_matrix_ampersands, split_chunks
 
 THEOREM_RE = re.compile(
     r"^(Definition|Theorem|Lemma|Proposition|Corollary|Example|Remark|"
@@ -142,6 +142,7 @@ def _is_section_row(row) -> bool:
 
 
 _SENTENCE_END_RE = re.compile(r"[.。?!？！:：;；□■)）]$")
+_EQ_TAG_RE = re.compile(r"^\(([0-9A-Za-z.]+)\)$")
 
 
 def _is_display_row(row) -> Optional[Region]:
@@ -151,6 +152,49 @@ def _is_display_row(row) -> Optional[Region]:
     if isinstance(it, Region) and it.style in ("display", "diagram"):
         return it
     return None
+
+
+def _is_display_with_tag(row, page_width: float) -> Optional[tuple[Region, str]]:
+    d = _is_display_row(row)
+    if d is not None:
+        return d, ""
+    if len(row.items) < 2 or not isinstance(row.items[0], Region):
+        return None
+    if row.items[0].style != "display":
+        return None
+    tail = row.items[1:]
+    if any(isinstance(it, Region) for it in tail):
+        return None
+    tag_x0 = _item_edges(tail[0])[0]
+    if tag_x0 < 0.62 * page_width:
+        return None
+    tag_s = "".join((it.unicode or "") for it in tail).strip()
+    m = _EQ_TAG_RE.match(tag_s)
+    if not m:
+        return None
+    return row.items[0], m.group(1)
+
+
+def _is_tt_row(row) -> bool:
+    if not row.items:
+        return False
+    return all(not isinstance(it, Region) and _style_of_glyph(it) == "tt" for it in row.items)
+
+
+def _raw_tt_row(row, left: float) -> str:
+    if not row.items:
+        return ""
+    ind_spaces = max(0, int(round((row.x0 - left) / 6.0)))
+    out: list[str] = [" " * ind_spaces]
+    prev_end: Optional[float] = None
+    for it in row.items:
+        x0, x1 = _item_edges(it)
+        if prev_end is not None and x0 - prev_end > 2.0:
+            n_sp = max(1, int(round((x0 - prev_end) / max(3.5, 0.5 * float(it.size or 10.0)))))
+            out.append(" " * n_sp)
+        out.append(it.unicode or "")
+        prev_end = x1
+    return "".join(out).rstrip()
 
 
 def _is_cjk_glyph(g) -> bool:
@@ -209,7 +253,7 @@ def _detect_table_blocks(a: PageAnalysis, body_rows: list[Row], body_size: float
         return {}
     v_rules = [ru for ru in a.rules if ru.x1 - ru.x0 <= 2.0 and ru.y1 - ru.y0 > 3.0]
     if not v_rules:
-        return {}
+        return _detect_booktabs_tables(a, body_rows, body_size)
     # Cluster vertical rule segments sharing the same x into column borders.
     clusters: list[list[Any]] = []
     for ru in sorted(v_rules, key=lambda r: (0.5 * (r.x0 + r.x1), -r.y1)):
@@ -281,7 +325,7 @@ def _detect_table_blocks(a: PageAnalysis, body_rows: list[Row], body_size: float
     # Drop empty outer columns if a border rule was slightly inset.
     active_cols = [ci for ci in range(n_cols) if any(r[ci] for r in md_rows)]
     if len(active_cols) < 2:
-        return {}
+        return _detect_booktabs_tables(a, body_rows, body_size)
     tbl_lines = [
         "| " + " | ".join(md_rows[0][ci] for ci in active_cols) + " |",
         "| " + " | ".join("---" for _ in active_cols) + " |",
@@ -289,6 +333,108 @@ def _detect_table_blocks(a: PageAnalysis, body_rows: list[Row], body_size: float
     for r in md_rows[1:]:
         tbl_lines.append("| " + " | ".join(r[ci] for ci in active_cols) + " |")
     return {main_run[0]: (main_run[-1] + 1, tbl_lines)}
+
+
+def _detect_booktabs_tables(a: PageAnalysis, body_rows: list[Row], body_size: float) -> dict[int, tuple[int, list[str]]]:
+    """Detect borderless three-line (booktabs) tables framed by wide horizontal rules."""
+    h_rules = [ru for ru in a.rules if ru.y1 - ru.y0 <= 2.5 and ru.x1 - ru.x0 > 60.0]
+    if len(h_rules) < 2:
+        return {}
+    h_rules_s = sorted(h_rules, key=lambda r: -r.y0)
+    # Group wide rules sharing nearly the same horizontal [x0, x1] span.
+    groups: list[list[Any]] = []
+    for ru in h_rules_s:
+        hit = next((g for g in groups if abs(g[0].x0 - ru.x0) <= 15.0 and abs(g[0].x1 - ru.x1) <= 15.0), None)
+        if hit is not None:
+            hit.append(ru)
+        else:
+            groups.append([ru])
+    out: dict[int, tuple[int, list[str]]] = {}
+    for grp in groups:
+        if len(grp) < 2:
+            continue
+        ty1 = max(r.y1 for r in grp)
+        ty0 = min(r.y0 for r in grp)
+        tx0 = min(r.x0 for r in grp) - 8.0
+        tx1 = max(r.x1 for r in grp) + 8.0
+        if ty1 - ty0 < 2.0 * body_size:
+            continue
+        r_idxs = [i for i, r in enumerate(body_rows)
+                  if ty0 <= r.baseline <= ty1 and r.items and r.x0 >= tx0 and r.x1 <= tx1]
+        if len(r_idxs) < 2:
+            continue
+        # Keep contiguous rows.
+        runs: list[list[int]] = []
+        for i in r_idxs:
+            if runs and i == runs[-1][-1] + 1:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        main_run = max(runs, key=len)
+        if len(main_run) < 2:
+            continue
+        # Find column dividers from shared horizontal gaps >= 1.1*body_size across row chunks.
+        row_spans: list[list[tuple[float, float]]] = []
+        for idx in main_run:
+            chunks = split_chunks(body_rows[idx].items, body_size)
+            merged: list[list[float]] = []
+            for ch in chunks:
+                cx0 = _item_edges(ch[0])[0]
+                cx1 = _item_edges(ch[-1])[1]
+                if merged and cx0 - merged[-1][1] < 1.1 * body_size:
+                    merged[-1][1] = max(merged[-1][1], cx1)
+                else:
+                    merged.append([cx0, cx1])
+            row_spans.append([(s[0], s[1]) for s in merged])
+        if max(len(sp) for sp in row_spans) < 2:
+            continue
+        # Collect candidate divider midpoints from gaps in multi-chunk rows that do
+        # not bisect any span in >= 80% of rows.
+        cand_xs: list[float] = []
+        for sp in row_spans:
+            for k in range(len(sp) - 1):
+                cand_xs.append(0.5 * (sp[k][1] + sp[k + 1][0]))
+        cand_xs.sort()
+        div_xs: list[float] = []
+        for x in cand_xs:
+            if div_xs and abs(x - div_xs[-1]) < 1.5 * body_size:
+                continue
+            cuts = sum(1 for sp in row_spans if any(a + 1.0 < x < b - 1.0 for a, b in sp))
+            if cuts == 0:
+                div_xs.append(x)
+        if not div_xs:
+            continue
+        n_cols = len(div_xs) + 1
+
+        def _col_of(x: float) -> int:
+            for ci, dx in enumerate(div_xs):
+                if x < dx:
+                    return ci
+            return len(div_xs)
+
+        md_rows: list[list[str]] = []
+        for idx in main_run:
+            row = body_rows[idx]
+            cells: list[list[Any]] = [[] for _ in range(n_cols)]
+            for it in row.items:
+                ix0, ix1 = _item_edges(it)
+                cells[_col_of(0.5 * (ix0 + ix1))].append(it)
+            md_rows.append([
+                (_md_row(Row(row.baseline, cells[ci]), body_size).replace("|", r"\|").strip()
+                 if cells[ci] else "")
+                for ci in range(n_cols)
+            ])
+        active_cols = [ci for ci in range(n_cols) if any(r[ci] for r in md_rows)]
+        if len(active_cols) < 2:
+            continue
+        tbl_lines = [
+            "| " + " | ".join(md_rows[0][ci] for ci in active_cols) + " |",
+            "| " + " | ".join("---" for _ in active_cols) + " |",
+        ]
+        for r in md_rows[1:]:
+            tbl_lines.append("| " + " | ".join(r[ci] for ci in active_cols) + " |")
+        out[main_run[0]] = (main_run[-1] + 1, tbl_lines)
+    return out
 
 
 def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
@@ -321,7 +467,7 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
         for r in rows:
             top = a.height - r.baseline
             plain0 = _plain_row(r).strip()
-            if a.page > 1 and (top < 62 or (top < 90 and re.match(r"^(?:LECTURE\s+\d+\b|CHAPTER\s+\d+\b|\d+)$", plain0, re.I))):
+            if top < 45 or (a.page > 1 and (top < 62 or (top < 90 and re.match(r"^(?:LECTURE\s+\d+\b|CHAPTER\s+\d+\b|\d+)$", plain0, re.I)))):
                 continue  # running header
             if r.baseline < 62 or (r.baseline < 90 and plain0.isdigit() and len(plain0) <= 4):
                 continue  # page number
@@ -342,13 +488,28 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
                 idx = end_idx
                 continue
 
+            # Consecutive pure monospace rows (>=2) -> fenced code block.
+            if _is_tt_row(body[idx]) and idx + 1 < len(body) and _is_tt_row(body[idx + 1]):
+                flush()
+                prev = None
+                code_lines: list[str] = []
+                while idx < len(body) and _is_tt_row(body[idx]) and idx not in tables:
+                    code_lines.append(_raw_tt_row(body[idx], left))
+                    idx += 1
+                blocks.append("```\n" + "\n".join(code_lines) + "\n```")
+                first_body = False
+                continue
+
             row = body[idx]
             idx += 1
-            display = _is_display_row(row)
-            if display is not None:
+            disp_tagged = _is_display_with_tag(row, a.width)
+            if disp_tagged is not None:
+                display, tag = disp_tagged
                 flush()
                 prev = None
                 latex = markdown_math(display.latex)
+                if tag:
+                    latex = latex + r" \tag{" + tag + "}"
                 blocks.append("$$\n" + latex + "\n$$")
                 first_body = False
                 continue
