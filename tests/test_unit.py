@@ -127,6 +127,34 @@ class UnitTests(unittest.TestCase):
         self.assertIn("u a + v p^{n} = 1", md)
         self.assertNotIn("\n\n1\n", md)
 
+    def test_markdown_table_multiline_title_and_cross_page_join(self):
+        def _tg(gid, ch, x, y, sz=12.0, fam="lmr", base="LMRoman12-Regular"):
+            return SimpleNamespace(id=gid, unicode=ch, x=x, y=y, width=6.0, height=10.0,
+                                   size=sz, font=SimpleNamespace(base_name=base, family=fam))
+        title1 = Row(baseline=720.0, items=[_tg(1, "L", 72, 720, 14.0), _tg(2, "E", 80, 720, 14.0), _tg(3, "C", 88, 720, 14.0)])
+        title2 = Row(baseline=702.0, items=[_tg(4, "T", 72, 702, 14.0), _tg(5, "W", 80, 702, 14.0), _tg(6, "O", 88, 702, 14.0)])
+        tbl_rules = [
+            SimpleNamespace(x0=190.0, y0=500.0, x1=190.4, y1=520.0),
+            SimpleNamespace(x0=190.0, y0=480.0, x1=190.4, y1=500.0),
+        ]
+        tbl_r1 = Row(baseline=505.0, items=[_tg(7, "A", 120, 505), _tg(8, "B", 240, 505)])
+        tbl_r2 = Row(baseline=485.0, items=[_tg(9, "1", 120, 485), _tg(10, "2", 240, 485)])
+        p1_end = Row(baseline=120.0, items=[_tg(11, "s", 72, 120), _tg(12, "o", 79, 120),
+                                            Region(id=1, page=1, style="inline", bbox=(90.0, 120.0, 110.0, 130.0),
+                                                   glyph_ids=[], latex="x =", confidence=1.0, structural_confidence=1.0,
+                                                   spacing_confidence=1.0, reps_y=120.0, reps_x=90.0)])
+        p2_start = Row(baseline=700.0, items=[Region(id=2, page=2, style="inline", bbox=(72.0, 700.0, 90.0, 710.0),
+                                                     glyph_ids=[], latex="y .", confidence=1.0, structural_confidence=1.0,
+                                                     spacing_confidence=1.0, reps_y=700.0, reps_x=72.0)])
+        pa1 = PageAnalysis(page=1, width=600.0, height=800.0,
+                           glyphs=[_tg(i, "x", 72, 720) for i in range(1, 13)],
+                           rules=tbl_rules, regions=[], rows=[title1, title2, tbl_r1, tbl_r2, p1_end])
+        pa2 = PageAnalysis(page=2, width=600.0, height=800.0, glyphs=[], rules=[], regions=[], rows=[p2_start])
+        md = render_markdown([pa1, pa2], {}, source_name="t.pdf", body_size=12.0)
+        self.assertIn("# LEC TWO", md)
+        self.assertIn("| A | B |\n| --- | --- |\n| 1 | 2 |", md)
+        self.assertIn("so $x = y .$", md)
+
 
 if __name__ == "__main__":
     unittest.main()

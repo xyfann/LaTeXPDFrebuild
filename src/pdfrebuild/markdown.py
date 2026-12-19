@@ -9,9 +9,12 @@ LaTeX.  Nothing is translated or summarised.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from typing import Any, Optional
 
-from .analyze import PageAnalysis, Region
+from pdfmath.fonts.mathparams import Style
+
+from .analyze import PageAnalysis, Region, Row, _parse_and_build
 from .emit import _item_edges, normalise_math_latex, restore_matrix_ampersands
 
 THEOREM_RE = re.compile(
@@ -138,6 +141,9 @@ def _is_section_row(row) -> bool:
     return False
 
 
+_SENTENCE_END_RE = re.compile(r"[.。?!？！:：;；□■)）]$")
+
+
 def _is_display_row(row) -> Optional[Region]:
     if len(row.items) != 1:
         return None
@@ -145,6 +151,144 @@ def _is_display_row(row) -> Optional[Region]:
     if isinstance(it, Region) and it.style in ("display", "diagram"):
         return it
     return None
+
+
+def _is_cjk_glyph(g) -> bool:
+    u = getattr(g, "unicode", None) or ""
+    return any("\u4e00" <= ch <= "\u9fff" for ch in u)
+
+
+def _render_glyph_slice_md(a: PageAnalysis, gs: list[Any], body_size: float) -> str:
+    """Render a slice of glyphs (split from a table-spanning region) as MD."""
+    if not gs:
+        return ""
+    gs_sorted = sorted(gs, key=lambda g: g.x)
+    parts: list[str] = []
+    cur_math: list[Any] = []
+    cur_cjk: list[Any] = []
+    page_proxy = SimpleNamespace(page=a.page, width=a.width, height=a.height, rules=a.rules, glyphs=a.glyphs)
+
+    def _flush_m() -> None:
+        if not cur_math:
+            return
+        ub_x0 = min(g.x for g in cur_math)
+        ub_x1 = max(g.x + g.width for g in cur_math)
+        ub_y0 = min(g.y for g in cur_math)
+        ub_y1 = max(g.y + g.height for g in cur_math)
+        rs = [ru for ru in a.rules
+              if ub_x0 - 0.5 <= ru.bbox.cx <= ub_x1 + 0.5
+              and ub_y0 - 2.0 <= ru.bbox.cy <= ub_y1 + 2.0]
+        late, _, _, _, _, _ = _parse_and_build(page_proxy, cur_math, rs, Style.TEXT)
+        if late:
+            parts.append("$" + markdown_math(late) + "$")
+        else:
+            parts.append("".join(_md_escape(g.unicode or "") for g in cur_math))
+        cur_math.clear()
+
+    def _flush_cjk() -> None:
+        if not cur_cjk:
+            return
+        parts.append("".join(_md_escape(g.unicode or "") for g in cur_cjk))
+        cur_cjk.clear()
+
+    for g in gs_sorted:
+        if _is_cjk_glyph(g):
+            _flush_m()
+            cur_cjk.append(g)
+        else:
+            _flush_cjk()
+            cur_math.append(g)
+    _flush_m()
+    _flush_cjk()
+    return " ".join(p for p in parts if p).strip()
+
+
+def _detect_table_blocks(a: PageAnalysis, body_rows: list[Row], body_size: float) -> dict[int, tuple[int, list[str]]]:
+    """Map starting row index -> (end_index_excl, markdown_table_lines) using PDF grid rules."""
+    if any(r.style == "diagram" for r in a.regions):
+        return {}
+    v_rules = [ru for ru in a.rules if ru.x1 - ru.x0 <= 2.0 and ru.y1 - ru.y0 > 3.0]
+    if not v_rules:
+        return {}
+    # Cluster vertical rule segments sharing the same x into column borders.
+    clusters: list[list[Any]] = []
+    for ru in sorted(v_rules, key=lambda r: (0.5 * (r.x0 + r.x1), -r.y1)):
+        cx = 0.5 * (ru.x0 + ru.x1)
+        hit = next((c for c in clusters if abs(c[0] - cx) <= 2.5), None)
+        if hit is not None:
+            hit[1] = min(hit[1], ru.y0)
+            hit[2] = max(hit[2], ru.y1)
+            hit[3] += 1
+        else:
+            clusters.append([cx, ru.y0, ru.y1, 1])
+    # Keep vertical lines spanning multiple rows (or repeated segments >= 2).
+    cols_v = [c for c in clusters if c[3] >= 2 or (c[2] - c[1]) >= 2.2 * body_size]
+    if not cols_v:
+        return {}
+    ty0 = min(c[1] for c in cols_v) - 6.0
+    ty1 = max(c[2] for c in cols_v) + 6.0
+    row_idxs = [idx for idx, r in enumerate(body_rows)
+                if ty0 <= r.baseline <= ty1 and r.items]
+    if len(row_idxs) < 2:
+        return {}
+    # Keep contiguous run of rows inside the table y-span.
+    runs: list[list[int]] = []
+    for idx in row_idxs:
+        if runs and idx == runs[-1][-1] + 1:
+            runs[-1].append(idx)
+        else:
+            runs.append([idx])
+    main_run = max(runs, key=len)
+    if len(main_run) < 2:
+        return {}
+    min_rx = min(body_rows[i].x0 for i in main_run)
+    max_rx = max(body_rows[i].x1 for i in main_run)
+    div_xs = sorted(c[0] for c in cols_v if min_rx + 3.0 < c[0] < max_rx - 3.0)
+    if not div_xs:
+        return {}
+
+    glyph_by_id = {g.id: g for g in a.glyphs}
+    n_cols = len(div_xs) + 1
+
+    def _col_of_x(x: float) -> int:
+        for ci, dx in enumerate(div_xs):
+            if x < dx:
+                return ci
+        return len(div_xs)
+
+    md_rows: list[list[str]] = []
+    for idx in main_run:
+        row = body_rows[idx]
+        cells: list[list[Any]] = [[] for _ in range(n_cols)]
+        split_cells: list[list[Any]] = [[] for _ in range(n_cols)]
+        for it in row.items:
+            ix0, ix1 = _item_edges(it)
+            if isinstance(it, Region) and any(ix0 + 1.0 < dx < ix1 - 1.0 for dx in div_xs):
+                for gid in it.glyph_ids:
+                    g = glyph_by_id.get(gid)
+                    if g is not None:
+                        split_cells[_col_of_x(g.x + 0.5 * g.width)].append(g)
+            else:
+                cells[_col_of_x(0.5 * (ix0 + ix1))].append(it)
+        row_texts: list[str] = []
+        for ci in range(n_cols):
+            t1 = _md_row(Row(row.baseline, cells[ci]), body_size) if cells[ci] else ""
+            t2 = _render_glyph_slice_md(a, split_cells[ci], body_size) if split_cells[ci] else ""
+            cell_s = " ".join(x for x in (t1, t2) if x).replace("|", r"\|").strip()
+            row_texts.append(cell_s)
+        md_rows.append(row_texts)
+
+    # Drop empty outer columns if a border rule was slightly inset.
+    active_cols = [ci for ci in range(n_cols) if any(r[ci] for r in md_rows)]
+    if len(active_cols) < 2:
+        return {}
+    tbl_lines = [
+        "| " + " | ".join(md_rows[0][ci] for ci in active_cols) + " |",
+        "| " + " | ".join("---" for _ in active_cols) + " |",
+    ]
+    for r in md_rows[1:]:
+        tbl_lines.append("| " + " | ".join(r[ci] for ci in active_cols) + " |")
+    return {main_run[0]: (main_run[-1] + 1, tbl_lines)}
 
 
 def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
@@ -161,6 +305,16 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
     if analyses and analyses[0].glyphs:
         left = min(float(g.x) for g in analyses[0].glyphs)
 
+    buf = ""
+    title_done = False
+    prev_page_last: Optional[Row] = None
+
+    def flush() -> None:
+        nonlocal buf
+        if buf.strip():
+            blocks.append(buf.strip())
+        buf = ""
+
     for a in analyses:
         rows = [r for r in a.rows if r.items]
         body = []
@@ -173,17 +327,23 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
                 continue  # page number
             body.append(r)
 
-        buf = ""
+        tables = _detect_table_blocks(a, body, body_size)
         prev = None
         first_body = True
+        idx = 0
 
-        def flush() -> None:
-            nonlocal buf
-            if buf.strip():
-                blocks.append(buf.strip())
-            buf = ""
+        while idx < len(body):
+            if idx in tables:
+                end_idx, tbl_lines = tables[idx]
+                flush()
+                prev = None
+                blocks.append("\n".join(tbl_lines))
+                first_body = False
+                idx = end_idx
+                continue
 
-        for row in body:
+            row = body[idx]
+            idx += 1
             display = _is_display_row(row)
             if display is not None:
                 flush()
@@ -203,7 +363,19 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
                 blocks.append("# " + mdrow)
                 prev = None
                 first_body = False
+                title_done = True
                 continue
+            # Merge a second wrapped line of the main page-1 title (all-caps or >=1.15*body_size).
+            if (a.page == 1 and title_done and prev is None and blocks
+                    and blocks[-1].startswith("# ") and not blocks[-1].startswith("## ")):
+                row_sizes = [float(it.size) for it in row.items if not isinstance(it, Region) and getattr(it, "size", 0)]
+                is_big_sub = bool(row_sizes) and max(row_sizes) >= 1.15 * body_size
+                is_caps_cont = bool(plain) and not any(ch.islower() for ch in plain) and any(ch.isalpha() for ch in plain)
+                if is_caps_cont or (is_big_sub and len(blocks) == 2):
+                    blocks[-1] = blocks[-1] + " " + mdrow
+                    first_body = False
+                    continue
+            title_done = False
             first_body = False
 
             if _is_section_row(row):
@@ -212,13 +384,26 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
                 prev = None
                 continue
 
+            if mdrow.startswith("• "):
+                mdrow = "- " + mdrow[2:].lstrip()
+                bullet_start = True
+            else:
+                bullet_start = False
+
             m = THEOREM_RE.match(plain)
             prev_ind = (prev.x0 - left) if prev is not None else 0.0
             label_match = re.match(r"^\((?:\d+|[a-z])\)\s", mdrow) is not None
             indented_first_line = 8.0 < ind < 16.0 and prev_ind < 3.0
             dedent_from_list = prev_ind > ind + 10.0 and prev_ind > 12.0
-            starts_new = ((not buf) or gap > 16.0 or bool(m) or label_match
-                           or indented_first_line or dedent_from_list)
+            if prev is None and buf:
+                # Across a PDF page break, continue mid-sentence unless buf clearly ended
+                # or the new line opens a list/theorem/indented paragraph.
+                buf_closed = bool(_SENTENCE_END_RE.search(buf.rstrip()))
+                starts_new = (buf_closed or bool(m) or label_match or bullet_start
+                              or ind > 8.0)
+            else:
+                starts_new = ((not buf) or gap > 16.0 or bool(m) or label_match
+                              or bullet_start or indented_first_line or dedent_from_list)
             if m and mdrow.startswith(m.group(0).strip()):
                 pref = m.group(0).strip()
                 mdrow = "**" + pref + "** " + mdrow[len(pref):].lstrip()
@@ -229,10 +414,13 @@ def render_markdown(analyses: list[PageAnalysis], md_meta: dict[str, Any],
                 # rejoin words hyphenated at the original line break
                 if buf.endswith("-") and mdrow[:1].islower():
                     buf = buf[:-1] + mdrow
+                elif (buf.endswith("$") and not buf.endswith("$$")
+                      and mdrow.startswith("$") and not mdrow.startswith("$$")):
+                    buf = buf[:-1] + " " + mdrow[1:]
                 else:
                     buf = buf + " " + mdrow
             prev = row
 
-        flush()
+    flush()
 
     return "\n\n".join(blocks).rstrip() + "\n"
