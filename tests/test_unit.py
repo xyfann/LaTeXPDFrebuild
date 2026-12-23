@@ -125,7 +125,7 @@ class UnitTests(unittest.TestCase):
                           warnings=[])
         tex = render_document_latex([pa], LayoutMetrics(left=68.0, text_width=460.0, page_width=597.5, page_height=845.0, body_size=12.0))
         self.assertIn(r"\usepackage[UTF8]{ctex}", tex)
-        md = render_markdown([pa], {}, source_name="hw9.pdf", body_size=12.0)
+        md = render_markdown([pa], {}, source_name="sample.pdf", body_size=12.0)
         self.assertIn("u a + v p^{n} = 1", md)
         self.assertNotIn("\n\n1\n", md)
 

@@ -1,23 +1,23 @@
-# Acceptance record — Lecture 1 (copied local fixture)
+# Acceptance record — local fixture
 
 This file records how the roundtrip gate was exercised. The source PDF is not
 in the repository (local `testdata/` is gitignored); the numbers below are
-from the local copy of `Lecture 1-Preliminaries.pdf` (4 pages,
-pdfTeX-1.40.27, 12 pt Computer Modern).
+from a local 4-page, pdfTeX-1.40.27, 12 pt Computer Modern fixture
+(`testdata/acceptance.pdf`).
 
 ## Command
 
 ```powershell
 $env:PYTHONPATH = "src"
-python -X utf8 -m latexpdfrebuild inspect "testdata\Lecture 1-Preliminaries.pdf"
-python -X utf8 -m latexpdfrebuild convert "testdata\Lecture 1-Preliminaries.pdf" `
-  --out "out\acceptance" --name "Lecture1"
+python -X utf8 -m latexpdfrebuild inspect "testdata\acceptance.pdf"
+python -X utf8 -m latexpdfrebuild convert "testdata\acceptance.pdf" `
+  --out "out\acceptance" --name "acceptance"
 ```
 
 Result:
 
 ```
-PASS Lecture 1-Preliminaries.pdf: pages=4 glyphs=7244 math_regions=244 unresolved=0
+PASS acceptance.pdf: pages=4 glyphs=7244 math_regions=244 unresolved=0
   roundtrip: {'exact': 4, 'shifted': 0, 'different': 0} tolerance_pt: 1.75
 exit=0
 ```
@@ -50,8 +50,8 @@ layout calibration: max error history ~[45.88, 0.0052] pt, converged
 - the Xy-pic commutative diagram on page 2 was reconstructed from geometry
   (`\xymatrix@C=25pt@R=25pt{...}` with `[all,cmtip]{xy}`) and its 15 glyphs
   match within ~0.6 pt;
-- `Lecture1.tex`, `Lecture1.md`, `Lecture1.report.json`,
-  `Lecture1.verify.pdf` were produced; no existing course file was written.
+- `acceptance.tex`, `acceptance.md`, `acceptance.report.json`,
+  `acceptance.verify.pdf` were produced; no existing input file was written.
 
 ## Synthetic generality test
 

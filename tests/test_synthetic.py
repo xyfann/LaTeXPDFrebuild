@@ -1,8 +1,9 @@
 """End-to-end test on an original synthetic LaTeX-generated PDF.
 
-This fixture is authored in this repository (not course data) and exercises a
-different layout from the lecture test: default margins, a fraction, a sum
-with limits, and a pmatrix.  It skips cleanly when TeX Live is unavailable.
+This fixture is authored in this repository (not external corpus data) and
+exercises a different layout from the local acceptance fixture: default
+margins, a fraction, a sum with limits, and a pmatrix.  It skips cleanly when
+TeX Live is unavailable.
 """
 
 import shutil

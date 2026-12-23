@@ -35,13 +35,13 @@ on the bare console command.
 
 ```powershell
 # metadata + scope check (rejects non-LaTeX PDFs)
-latexpdfrebuild inspect "Lecture 1-Preliminaries.pdf"
+latexpdfrebuild inspect "paper.pdf"
 
 # one PDF
-latexpdfrebuild convert "Lecture 1-Preliminaries.pdf" --out out\lecture1
+latexpdfrebuild convert "paper.pdf" --out out\paper
 
 # a directory of PDFs
-latexpdfrebuild convert path\to\pdfs --out out\batch --pattern "Lecture *.pdf"
+latexpdfrebuild convert path\to\pdfs --out out\batch --pattern "*.pdf"
 
 # compare a rebuilt PDF with the original (stand-alone oracle)
 latexpdfrebuild verify original.pdf rebuilt.pdf
@@ -70,8 +70,8 @@ The engine is an ordinary Python package and does not depend on DSH:
 ```python
 from latexpdfrebuild import inspect_pdf, convert_pdf
 
-info = inspect_pdf(r"Lecture 1-Preliminaries.pdf")      # raises NotLatexGeneratedError otherwise
-report = convert_pdf(r"Lecture 1-Preliminaries.pdf", r"out\lecture1")
+info = inspect_pdf(r"paper.pdf")      # raises NotLatexGeneratedError otherwise
+report = convert_pdf(r"paper.pdf", r"out\paper")
 print(report["summary"]["roundtrip_passed"])
 ```
 
@@ -114,7 +114,7 @@ the original:
 ### Accepted scope (v0.1)
 
 - `pdfTeX` (Computer Modern text/math, AMS, Xy-pic) and `xdvipdfmx`/XeLaTeX
-  (Latin Modern OpenType text + CM math) lectures in the test corpus.
+  (Latin Modern OpenType text + CM math) documents in the validation corpus.
 - Text, inline/display math, fractions, scripts, large operators with limits,
   radicals, matrices/arrays, delimiters, accents.
 - Xy-pic commutative diagrams with the simple two-row / three-column triangle
@@ -142,7 +142,7 @@ the original:
   different TeX Liveyear can change a tie-break. The verifier will say so.
 - No original `.tex` source recovery is attempted (LaTeX → PDF is many-to-one).
   We produce a canonical, compilable equivalent.
-- The repository does not redistribute the course PDFs. `testdata/` is
+- The repository does not redistribute the validation-corpus PDFs. `testdata/` is
   gitignored.
 
 ## Test commands
@@ -153,8 +153,9 @@ python -m unittest discover -s tests -v
 
 - `tests/test_synthetic.py` compiles its own small original LaTeX document and
   round-trips it (skips without pdflatex).
-- `tests/test_lecture1.py` runs the full acceptance on the locally copied
-  Lecture 1 (skips on a clean checkout where the gitignored fixture is absent).
+- `tests/test_fixture_acceptance.py` runs the full acceptance on a locally
+  copied fixture PDF (skips on a clean checkout where the gitignored fixture
+  is absent; override the path with `LATEXPDFREBUILD_ACCEPTANCE_PDF`).
 - `tests/test_tikz_unsupported.py` builds a complex TikZ figure and asserts
   that v0.1 reports it as unsupported and fails the roundtrip (no false pass).
 - `tests/test_unit.py` covers scope rejection, math normalization and helpers.

@@ -192,8 +192,8 @@ def normalise_math_latex(latex: str) -> str:
     original justified line as an explicit ``\\mskip``.  TeX adds the normal
     math glue for the same atoms again, so keeping both doubles the space.
     Our formula boxes let TeX restore the measured total width by stretching
-    the real math glue instead.  (Verified empirically on the test lecture;
-    any damage would show up in the roundtrip report.)
+    the real math glue instead.  (Verified empirically on the acceptance
+    fixture; any damage would show up in the roundtrip report.)
     """
     latex = restore_matrix_ampersands(latex)
     def _drop_mskip(m):
@@ -235,8 +235,8 @@ def sanitize_math_unicode(latex: str) -> str:
     s = latex
     # pdfmath sometimes turns the whitespace in "..., x" into an explicit
     # \mskip before the punctuation.  LaTeX already supplies the correct
-    # spacing there; keeping that glue shifts the rest of the line (Lecture 2
-    # page 4 region 15 is exactly 2.97mu = 1.98pt too wide).
+    # spacing there; keeping that glue shifts the rest of the line (an
+    # explicit glue before punctuation can be ~2.97mu = 1.98pt too wide).
     s = re.sub(r"\\mskip\s+-?[0-9.]+\s*mu\s*(?=[,.;:!?)\]])", "", s)
     # After punctuation TeX already inserts \thinmuskip.  pdfmath's measured
     # \mskip includes that automatic 3mu; subtract it so keeping the measured

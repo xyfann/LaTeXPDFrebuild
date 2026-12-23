@@ -40,7 +40,7 @@ Not yet implemented:
 - L3 Document AST and semantic environment emitter;
 - L4 template/font inference (the current LaTeX preamble is still a generic
   article template);
-- full 16-lecture roundtrip acceptance.
+- full validation-corpus roundtrip acceptance.
 
 ## Stage-1 IR invariants
 

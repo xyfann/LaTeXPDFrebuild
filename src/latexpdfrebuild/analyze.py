@@ -182,7 +182,7 @@ def glyph_text(g) -> str:
     pdfmath normalises xdvipdfmx's LMRoman* Type0 fonts onto legacy
     Computer-Modern text font identities (OT1/CMTI, ...).  That is right for
     metrics, but the legacy encoding tables then supply the *wrong* Unicode
-    letter (e.g. "LECTURE" becomes "G1Chl…").  The PDF's ToUnicode value is
+    letter (e.g. an all-caps heading becomes garbled).  The PDF's ToUnicode value is
     authoritative for these fonts.  For the pdfTeX CM fonts we keep pdfmath's
     resolved symbol (their ToUnicode can use math variants such as U+2206).
     """
@@ -664,7 +664,7 @@ def _expand_inline_regions(page: PageExtract, inline_eqs: list[EquationRegion],
 def _trim_lm_text_edges(gs: list[Any]) -> list[Any]:
     """Remove a Latin-Modern *text-font* delimiter/ punctuation from region edges.
 
-    In xdvipdfmx lectures the body text is LMRoman (often LMRoman-Italic inside
+    In xdvipdfmx documents the body text is LMRoman (often LMRoman-Italic inside
     a theorem) while real math punctuation is Computer Modern (CMR).  The
     baseline detector sometimes grows an inline region over a text-font closing
     parenthesis, producing ``... \\mathit{)}`` — impossible to match the
@@ -990,10 +990,10 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
         displays.append(eq)
 
     # A display can swallow a small floating script line from the next *prose*
-    # line.  Example: Lecture 2 p2, the isolated "−1" of "b^{-1}" sits 4 pt
-    # above its prose baseline but >10 pt below the display, and pdfmath's
-    # display detector treats that small math-font line as part of the display.
-    # It then mis-parses the display ("bb =_{-} ...").  If a script-size glyph
+    # line.  Example: an isolated "−1" of "b^{-1}" can sit 4 pt above its
+    # prose baseline but >10 pt below the display, and pdfmath's display
+    # detector treats that small math-font line as part of the display.  It
+    # then mis-parses the display ("bb =_{-} ...").  If a script-size glyph
     # sits just above a prose line whose horizontal span covers it, it belongs
     # to that prose line, not to the display.
     if displays:
@@ -1365,8 +1365,8 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
 
     # Inline detection can leave two pieces of one expression as overlapping
     # or touching regions (the accent expansion extends their bbox).  Merge
-    # such overlapping inline regions and re-parse the union: e.g. on Lecture
-    # 2 page 4 \bar a and \bar b = \bar a are actually one formula.
+    # such overlapping inline regions and re-parse the union: e.g. adjacent
+    # `\bar a` and `\bar b` pieces that are actually one formula.
     merged = True
     while merged:
         merged = False
@@ -1707,9 +1707,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             r.unknown_nodes = unknown
 
     # For a large inline formula the "largest glyph" can be an operator whose
-    # baseline is far from the text baseline (e.g. the σ(...)=... formula with
-    # \prod limits on Lecture 2 page 5).  Attach the region to the modal glyph
-    # baseline instead, so the whole row is not shifted by 11.4 pt.
+    # baseline is far from the text baseline (e.g. a formula with \prod limits).
+    # Attach the region to the modal glyph baseline instead, so the whole row
+    # is not shifted by ~11 pt.
     from collections import Counter
     for r in regions:
         if r.style != "inline":
@@ -1736,11 +1736,10 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
             if rgs0:
                 r.reps_y = _pick_rep_y(rgs0, r.reps_y)
 
-    # Some Xy-pic diagrams are split by the line/inline detectors: e.g. the
-    # square commutative diagram on Lecture 3 p4 has its top row in a display
-    # region and the bottom nodes as several inline regions.  Reunite all
-    # overlapping regions around the Xy glyphs and let the diagram builder
-    # reconstruct the whole grid.
+    # Some Xy-pic diagrams are split by the line/inline detectors: e.g. a
+    # square commutative diagram has its top row in a display region and the
+    # bottom nodes as several inline regions.  Reunite all overlapping regions
+    # around the Xy glyphs and let the diagram builder reconstruct the grid.
     from types import SimpleNamespace
     from .diagram import is_xy_glyph, build_diagram_latex
     for r in list(regions):
@@ -2000,9 +1999,9 @@ def analyze_page(page: PageExtract, body_size: Optional[float] = None) -> PageAn
                     reps_x=float(ub.x0)))
 
     # Existing diagrams can miss unowned glyphs that lie geometrically inside
-    # their bbox (e.g. the "Im" of "Im(sigma)" in Lecture 5's square diagram).
-    # Those glyphs otherwise fall back to the prose path and make the
-    # xymatrix too narrow, shifting every node.
+    # their bbox (e.g. an "Im" label inside a square diagram).  Those glyphs
+    # otherwise fall back to the prose path and make the xymatrix too narrow,
+    # shifting every node.
     owned = set()
     for r in regions:
         owned.update(r.glyph_ids)
