@@ -32,9 +32,13 @@ def compute_scores(
     spatial_denom = max(1, spatial.get("script_tokens_compared", script_token_count), sm)
     spatial_acc = max(0.0, 1.0 - sm / spatial_denom) if spatial.get("status") != "not_run" else None
     formula_score = None
-    if ref_formula is not None and spatial_acc is not None:
+    # ``source_style_diff`` means the rendered PDF matched and only TeX source
+    # spelling (macros, delimiters, parser gaps) differs; do not penalize the
+    # formula score for that.
+    ref_usable = ref_formula is not None and ref_formula.get("status") != "source_style_diff"
+    if ref_usable and spatial_acc is not None:
         formula_score = round(100.0 * (0.35 * spatial_acc + 0.65 * ref_formula.get("mean_ast_similarity", 0.0)), 2)
-    elif ref_formula is not None:
+    elif ref_usable:
         formula_score = round(100.0 * ref_formula.get("mean_ast_similarity", 0.0), 2)
     elif spatial_acc is not None:
         formula_score = round(100.0 * spatial_acc, 2)

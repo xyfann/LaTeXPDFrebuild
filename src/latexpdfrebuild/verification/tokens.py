@@ -347,7 +347,15 @@ def _line_text(row: list[GlyphToken]) -> str:
     return "".join(t.text for t in row).strip()
 
 
-_PAGE_NUMBER_RE = re.compile(r"^[\divxlcdmIVXLCDM0-9.\-–—/()\s]+$")
+_PAGE_NUMBER_RE = re.compile(
+    r"^(?:(?:page|p\.)\s*)?[\divxlcdmIVXLCDM0-9.\-–—/()\s]+$",
+    re.IGNORECASE,
+)
+
+
+def _looks_page_number(txt: str) -> bool:
+    t = (txt or "").strip()
+    return bool(t) and len(t) <= 16 and bool(_PAGE_NUMBER_RE.match(t))
 
 
 def mark_running_elements(
@@ -355,12 +363,14 @@ def mark_running_elements(
     page_heights: dict[int, float],
     page_count: int,
 ) -> int:
-    """Flag repeated top/bottom marginal lines and page numbers as marginal.
+    """Flag repeated marginal lines and page numbers as marginal.
 
-    Reflowing a document can legitimately change the number of pages, so
+    Reflowing a document can legitimately change page count and positions, so
     running headers/footers and page numbers must not participate in content
-    comparison.  Only lines in the top/bottom 9% of a page are eligible.
-    Returns the number of marginal tokens flagged.
+    comparison.  A row is marginal when it is either:
+    * in the top/bottom 9% page zone and repeated across pages or page-number-like, or
+    * outside the main text block by more than ~3 body lines and repeated or
+      page-number-like (handles large margins / footers far below the text).
     """
     if not tokens:
         return 0
@@ -368,36 +378,50 @@ def mark_running_elements(
     for t in tokens:
         by_page.setdefault(t.page, []).append(t)
 
-    zone_lines: list[tuple[list[GlyphToken], str, str]] = []  # (line, zone, text)
+    page_rows: dict[int, list[tuple[list[GlyphToken], float, str, float]]] = {}
     for pg, toks in by_page.items():
         h = page_heights.get(pg) or 0.0
         if h <= 0:
             continue
         sizes = sorted(t.size for t in toks)
         body = sizes[len(sizes) // 2] if sizes else 12.0
+        rows_out: list[tuple[list[GlyphToken], float, str, float]] = []
         for row in _rows_of_page(toks, body):
             avg_y = sum(t.y for t in row) / len(row)
-            zone = "top" if avg_y >= 0.91 * h else "bottom" if avg_y <= 0.09 * h else ""
-            if not zone:
-                continue
             txt = _line_text(row)
             if txt:
-                zone_lines.append((row, zone, txt))
+                rows_out.append((row, avg_y, txt, body))
+        if rows_out:
+            page_rows[pg] = rows_out
 
-    # Count how many distinct pages each zone text appears on.
-    pages_by_text: dict[tuple[str, str], set[int]] = {}
-    for row, zone, txt in zone_lines:
-        pages_by_text.setdefault((zone, txt), set()).add(row[0].page)
+    # Count how many distinct pages each line text appears on.
+    pages_by_text: dict[str, set[int]] = {}
+    for pg, rows in page_rows.items():
+        for _row, _avg_y, txt, _body in rows:
+            pages_by_text.setdefault(txt, set()).add(pg)
 
     flagged = 0
-    for row, zone, txt in zone_lines:
-        repeated = len(pages_by_text.get((zone, txt), ())) >= 2
-        page_number = bool(_PAGE_NUMBER_RE.match(txt)) and len(txt) <= 16
-        if repeated or page_number:
-            for t in row:
-                if not t.marginal:
-                    t.marginal = True
-                    flagged += 1
+    for pg, rows in page_rows.items():
+        h = page_heights.get(pg) or 0.0
+        non_pn_ys = [avg_y for _row, avg_y, txt, _body in rows if not _looks_page_number(txt)]
+        body_min = min(non_pn_ys) if non_pn_ys else None
+        body_max = max(non_pn_ys) if non_pn_ys else None
+        for row, avg_y, txt, body in rows:
+            in_zone = avg_y >= 0.91 * h or avg_y <= 0.09 * h
+            pn = _looks_page_number(txt)
+            repeated = len(pages_by_text.get(txt, ())) >= 2
+            outer = False
+            if body_min is not None and body_max is not None:
+                gap = max(3.0 * body, 24.0)
+                outer = (avg_y < body_min - gap) or (avg_y > body_max + gap)
+            elif pn and (page_count >= 2 or avg_y <= 0.25 * h or avg_y >= 0.75 * h):
+                # Page containing only page-number-like rows (blank/sparse page).
+                outer = True
+            if (in_zone and (repeated or pn)) or (outer and (pn or repeated)):
+                for t in row:
+                    if not t.marginal:
+                        t.marginal = True
+                        flagged += 1
     return flagged
 
 

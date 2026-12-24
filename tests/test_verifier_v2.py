@@ -180,6 +180,34 @@ class PdfPairTests(unittest.TestCase):
             self.assertTrue(r["content"]["passed"], r["content"])
             self.assertTrue(r["summary"]["passed"], r["summary"])
 
+    def test_footer_page_number_outside_nine_percent_zone_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a.pdf"
+            b = Path(td) / "b.pdf"
+            # Footer sits at 20% of page height from the bottom (large bottom margin).
+            self._make_pdf(a, [
+                [("Body line one", 72, 100, "tiro", 12), ("Body line two", 72, 130, "tiro", 12), ("1", 290, 676, "tiro", 10)],
+            ])
+            self._make_pdf(b, [
+                [("Body line one", 72, 100, "tiro", 12), ("Body line two", 72, 130, "tiro", 12), ("1", 290, 676, "tiro", 10)],
+                [("2", 290, 676, "tiro", 10)],
+            ])
+            r = verify_documents(a, b)
+            self.assertEqual(r["content"]["original_tokens"], 22)
+            self.assertEqual(r["content"]["rebuilt_tokens"], 22)
+            self.assertTrue(r["content"]["passed"], r["content"])
+            self.assertTrue(r["summary"]["passed"], r["summary"])
+
+    def test_numeric_content_line_near_body_is_not_filtered(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = Path(td) / "a.pdf"
+            self._make_pdf(a, [
+                [("Count:", 72, 100, "tiro", 12), ("42", 72, 116, "tiro", 12)],
+            ])
+            r = verify_documents(a, a)
+            self.assertEqual(r["content"]["original_tokens"], 8)  # "Count:" + "42"
+            self.assertTrue(r["content"]["passed"])
+
     def test_dropped_image_fails_objects(self):
         with tempfile.TemporaryDirectory() as td:
             a = Path(td) / "a.pdf"

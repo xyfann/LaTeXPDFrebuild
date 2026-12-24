@@ -93,6 +93,53 @@ class BinningRulesTests(unittest.TestCase):
         self.assertEqual(b["hard_bin"], "H5")
         self.assertEqual(b["disposition"], "abort")
 
+    def test_bin_hard_overrides_cannot_promote_failing_bin_to_h1(self):
+        report = {
+            "content": {"status": "fail", "passed": False, "original_tokens": 10, "rebuilt_tokens": 10, "matched": 9, "missing_count": 1, "extra_count": 0, "substitution_count": 0, "same_multiset": False},
+            "style": {"status": "pass", "mismatch_count": 0, "by_field": {}},
+            "spatial": {"status": "pass", "passed": True},
+            "objects": {"status": "pass", "passed": True},
+            "summary": {"hard_gates_passed": False, "dimensions": {}},
+            "_facts": {"not_run": []},
+        }
+        b = evaluate_bins(report, overrides={"bin_hard_overrides": {"B41": "H1", "B10": "H1"}})
+        self.assertEqual(b["soft_bin"], "B41")
+        self.assertNotEqual(b["hard_bin"], "H1")
+        self.assertEqual(b["hard_bin"], "H4")
+        self.assertTrue(b["override_warnings"])
+        self.assertEqual(b["override_warnings"][0]["requested"], "H1")
+
+    def test_h1_requires_hard_gates_passed_even_without_failing_bins(self):
+        report = {
+            "content": {"status": "pass", "passed": True, "original_tokens": 10, "rebuilt_tokens": 10, "matched": 10, "missing_count": 0, "extra_count": 0, "substitution_count": 0, "same_multiset": True},
+            "style": {"status": "pass", "mismatch_count": 0, "by_field": {}},
+            "spatial": {"status": "pass", "passed": True},
+            "objects": {"status": "pass", "passed": True},
+            "scores": {"composite": 100.0},
+            "summary": {"hard_gates_passed": False, "dimensions": {}},
+            "_facts": {"not_run": []},
+        }
+        b = evaluate_bins(report)
+        self.assertNotEqual(b["hard_bin"], "H1")
+        self.assertEqual(b["soft_bin"], "B89")
+
+    def test_pure_reorder_is_b42_even_when_decomposed_into_del_ins(self):
+        a = [make_token(page=1, gid=i, raw=ch, font="CMR12", size=12.0, x=i * 1.0, y=500.0, body_size=12.0) for i, ch in enumerate("abcdefgh")]
+        b_txt = "defghabc"
+        b_toks = [make_token(page=1, gid=i + 100, raw=ch, font="CMR12", size=12.0, x=i * 1.0, y=500.0, body_size=12.0) for i, ch in enumerate(b_txt)]
+        r = compare_streams(a, b_toks)
+        self.assertFalse(r["content"]["passed"])
+        self.assertTrue(r["content"]["same_multiset"])
+        b = evaluate_bins({
+            "content": r["content"],
+            "style": {"status": "pass", "mismatch_count": 0, "by_field": {}},
+            "spatial": {"status": "pass", "passed": True},
+            "objects": {"status": "pass", "passed": True},
+            "summary": {"hard_gates_passed": False, "dimensions": {}},
+            "_facts": {"not_run": []},
+        })
+        self.assertEqual(b["soft_bin"], "B42")
+
 
 class EndToEndBinningTests(unittest.TestCase):
     def setUp(self):
@@ -193,15 +240,50 @@ class EndToEndBinningTests(unittest.TestCase):
         self.assertEqual(r_abort["binning"]["soft_bin"], "B99")
         self.assertEqual(r_abort["binning"]["hard_bin"], "H5")
 
-    def test_ref_tex_formula_mismatch_triggers_b44(self):
+    def test_ref_tex_diff_when_pdf_matches_is_source_style_diff_not_b44(self):
         ref_tex = self.root / "ref.tex"
         reb_tex = self.root / "reb.tex"
         ref_tex.write_text(r"\documentclass{article}\begin{document} $x^2 + \frac{a}{b}$ \end{document}", encoding="utf-8")
         reb_tex.write_text(r"\documentclass{article}\begin{document} $x^3 + \frac{a}{b}$ \end{document}", encoding="utf-8")
         r = verify_documents(self.orig_pdf, self.orig_pdf, tex_path=reb_tex, ref_tex_path=ref_tex)
-        self.assertTrue(r["content"]["passed"])  # PDF pair matches; AST check fails.
-        self.assertEqual(r["binning"]["soft_bin"], "B44")
+        self.assertTrue(r["content"]["passed"])
+        self.assertEqual(r["formula"]["ref_tex"]["status"], "source_style_diff")
+        self.assertTrue(r["summary"]["source_style_diff"])
+        self.assertIn("source_style_diff", r["summary"]["warnings"])
+        self.assertNotIn("B44", r["binning"]["all_bins"])
+        self.assertTrue(r["summary"]["passed"], r["summary"])
+        self.assertIn(r["binning"]["soft_bin"], ("B10", "B11"))
+        self.assertGreaterEqual(r["scores"]["components"]["formula"], 95.0)
+
+    def test_ref_tex_diff_with_pdf_mismatch_still_triggers_b44(self):
+        ref_tex = self.root / "ref2.tex"
+        reb_tex = self.root / "reb2.tex"
+        ref_tex.write_text(r"\documentclass{article}\begin{document} $x^2 + \frac{a}{b}$ \end{document}", encoding="utf-8")
+        reb_tex.write_text(r"\documentclass{article}\begin{document} $x^3 + \frac{a}{b}$ \end{document}", encoding="utf-8")
+        bad_pdf = self._pdf(self.root / "bad_ref.pdf", lines=[
+            ("Theorem stateXent and x", 72, 100, "tibo", 12),
+            ("ordinary body text line two", 72, 125, "tiro", 12),
+        ])
+        r = verify_documents(self.orig_pdf, bad_pdf, tex_path=reb_tex, ref_tex_path=ref_tex)
+        self.assertFalse(r["content"]["passed"])
+        self.assertEqual(r["formula"]["ref_tex"]["status"], "mismatch")
+        self.assertIn("B44", r["binning"]["all_bins"])
+        self.assertFalse(r["summary"]["passed"])
         self.assertEqual(r["binning"]["hard_bin"], "H4")
+
+    def test_override_promotion_to_h1_cannot_make_failing_doc_pass(self):
+        bad_pdf = self._pdf(self.root / "bad_override.pdf", lines=[
+            ("Theorem stateXent and x", 72, 100, "tibo", 12),
+            ("ordinary body text line two", 72, 125, "tiro", 12),
+        ])
+        r = verify_documents(
+            self.orig_pdf, bad_pdf,
+            overrides={"bin_hard_overrides": {"B41": "H1", "B40": "H1"}},
+        )
+        self.assertFalse(r["summary"]["hard_gates_passed"])
+        self.assertNotEqual(r["binning"]["hard_bin"], "H1")
+        self.assertFalse(r["summary"]["passed"])
+        self.assertTrue(r["binning"]["override_warnings"])
 
     def test_html_report_contains_bin_and_defect_overlay(self):
         bad_pdf = self._pdf(self.root / "bad.pdf", lines=[

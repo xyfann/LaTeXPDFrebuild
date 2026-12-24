@@ -15,7 +15,7 @@
 
 | 硬 bin | 名称 | disposition | 含义 |
 |---|---|---|---|
-| `H1` | 良品交付 | `pass` | 全部适用门禁通过，可直接交付；CLI 退出码 0 |
+| `H1` | 良品交付 | `pass` | 全部适用门禁通过且无失败软 bin（`summary.passed` 同时要求 `hard_gates_passed=true` 与 `hard_bin=H1`），可直接交付；CLI 退出码 0 |
 | `H2` | 条件/降级交付 | `conditional` | 内容/公式/样式未硬坏，但存在版面风格漂移、允许范围内的微差或用户跳过检查 |
 | `H3` | 可修复后重测 | `retest` | 内容和公式未判硬错，但 `.md` 有 KaTeX 风险、`.tex` 语法不平衡或布局盒子堆砌（AI profile） |
 | `H4` | 硬不良 | `reject` | 正文字符错/漏、阅读顺序错、公式 AST 不一致、图片/矢量/规则丢失、编译失败等 |
@@ -28,17 +28,19 @@
 `priority` 数值越小优先级越高；一个结果取最小 `priority` 的非通过 bin 作为主 bin（若无失败才取 `B10`/`B11`）。
 下表“默认可重测”表示支持进入重测策略；当前内置自动修复实现仅覆盖 `B30`（Markdown KaTeX 风险规范化），其他标记 `retestable=true` 的 bin 表示**适合重测但目前需外部修复动作**。
 
+**安全不变量**：`bin_hard_overrides` 可以把失败软 bin 在 `H2/H3/H4/H5` 之间调整，但**禁止把默认非 H1 的失败软 bin 覆盖为 H1**；此类覆盖会被忽略（保持默认硬 bin），并记录在 `binning.override_warnings`。即使所有维度未命中软 bin，只要 `summary.hard_gates_passed=false` 也强制落入 `B89/H4`，不会给出 `H1`。
+
 | 软 bin | name | 优先级 | 默认硬 bin | 默认可重测 | 触发条件摘要 |
 |---|---|---:|---|---|---|
 | `B99` | VERIFIER_ABORT | 0 | H5 | 是（修验证器） | 验证器内部异常、PDF 抽取异常 |
 | `B90` | INPUT_OUT_OF_SCOPE | 2 | H5 | 否 | 原始 PDF 不存在或（开启 `--require-tex-source` 时）非 TeX 生成 |
 | `B91` | INPUT_CORRUPT | 3 | H5 | 否 | 原始 PDF 加密、无页或打不开 |
 | `B43` | FORMULA_SCRIPT | 10 | H4 | 是 | 公式脚本空间归属门禁失败（**仅 `facsimile` profile 默认开启硬门禁**） |
-| `B44` | FORMULA_STRUCTURE | 11 | H4 | 是 | 提供 `--ref-tex` 时公式 AST 数量或精确数不一致（源码配对基准模式） |
+| `B44` | FORMULA_STRUCTURE | 11 | H4 | 是 | 提供 `--ref-tex` 时公式 AST 数量或精确数不一致，且 **PDF 本身未匹配**（PDF 已匹配时改记 `source_style_diff` 警告，不触发 B44） |
+| `B45` | OBJECT_LOSS | 15 | H4 | 是 | 图片逐对象丢失/内容被替换、曲线/填充矢量、直线、rule 或链接/注解丢失（近零丢失，无 25% 容差） |
 | `B40` | TEXT_SUBST_OR_GARBLE | 20 | H4 | 否 | 正文字符替换（非纯顺序问题） |
-| `B41` | TEXT_MISSING_EXTRA | 21 | H4 | 否 | 正文漏字/多字 |
-| `B42` | READING_ORDER | 22 | H4 | 否 | 多重集合相同但阅读顺序不同 |
-| `B45` | OBJECT_LOSS | 25 | H4 | 是 | 图片、曲线/填充矢量、直线、rule 或链接超容差 |
+| `B41` | TEXT_MISSING_EXTRA | 21 | H4 | 否 | 正文漏字/多字（非多重集合相同） |
+| `B42` | READING_ORDER | 22 | H4 | 否 | 多重集合相同但阅读顺序不同（优先判定，即使对齐被分解为删除+插入） |
 | `B48` | OUTPUT_PDF_UNREADABLE | 28 | H4 | 是 | 重建 PDF 缺失、损坏、加密（非编译失败路径） |
 | `B46` | TEX_COMPILE_FAIL | 30 | H4 | 是 | 触发编译但非零退出、超时或未产出 PDF（此时后续 PDF 比对标 `not_run`） |
 | `B47` | STYLE_LOSS | 35 | H4 | 是 | 粗体/斜体/字族类/小型大写或字号档差异超出样式规则（即使内容同时失败也保留为次级 bin） |

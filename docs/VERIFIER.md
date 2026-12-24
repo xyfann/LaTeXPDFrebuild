@@ -94,9 +94,9 @@ python -m latexpdfrebuild verify-selftest --keep-dir out\selftest_pdfs --json
 
 * 用 pdfmath 抽取并应用 LM Type0 字体 ToUnicode 修正；空白字形忽略，XY-pic 空 Unicode 字形记为 `<XY>`。
 * 每页按行聚类（基线差 `0.35*body`），从上到下、从左到右拼接，跨页直接串联 → 换行/分页变化不影响流。
-* 页面上/下 9% 边缘区域内，跨页重复出现或形似页码的行标记 `marginal` 排除出内容比对，并在 `streams.*.marginal_tokens` 计数。
+* 页眉/页脚/页码识别（`mark_running_elements`）：位于页面上下 9% 区域内且跨页重复或形似页码的行标记 `marginal`；另外若某行位于正文块外侧超过约 3 行行距（`max(3*body, 24pt)`）且是跨页重复行或形似页码（含 `Page 1`、`1 / 10` 等），同样标为 `marginal`——因此大下边距导致页码远离正文（如 20% 页高）时仍能被正确过滤；整页只有页码的空白页也会被过滤。紧邻正文的独立数字内容行不会被误删。
 * 数学字母 Unicode（粗体/斜体/双线体/无衬线/等宽等区块）用 NFKC 取基础字符，把样式折进样式签名；`ℝ` 等 letterlike 映射为 `R` + `bb`。`∶`/`∣`/`⩽`/`⩾` 做同义符号归一；**破折号不做折叠**。
-* 内容对齐用 `SequenceMatcher`；当序列完全相等直接走 O(N) 快路径，超长流（>8000）开启 `autojunk` 防止二次复杂度。
+* 内容对齐**不使用 difflib `autojunk`**（其会把 >8000 token 流中的高频字符全部当垃圾丢弃，导致大流单字修改报出上千处替换）：序列相等走 O(N) 快路径；否则用“公共前后缀裁剪 + 同偏移 k-gram 锚点优先 + 通用采样锚点 + 小子区间精确 `SequenceMatcher(autojunk=False)`”的线性锚点分块算法。12k 均匀低熵流改 1 字可精确定位为 1 处替换，12k 流两处修改定位为 2 处替换。
 
 ### 样式类别与字号档
 
@@ -108,12 +108,17 @@ python -m latexpdfrebuild verify-selftest --keep-dir out\selftest_pdfs --json
 * 解析分组、上下标（`Script`）、`\frac`/`\dfrac`/`\tfrac`（`Frac`）、`\sqrt` 含可选根指数（`Sqrt`）、矩阵/数组环境（`Grid`）、一般环境（`Env`）、`\text`/`\mathrm` 等样式包裹（`Style`）与命令别名（`\le`≈`\leq`、`\ne`≈`\neq`、`\to`≈`\rightarrow` 等）。
 * 忽略 `\left`/`\right` 尺寸修饰与 `\label`/`\nonumber` 元数据。
 * 提供 `--ref-tex` 时输出公式数量、exact 公式数/率、AST 标签多重集 Dice 相似度均值。解析失败计入 `parse_error_count`。
+* **源码 AST 差异不再在 PDF 已匹配时硬杀**：当 PDF 的内容、样式与对象门禁均已通过时，源码层 AST 差异（宏写法如 `\R` vs `\mathbb{R}`、`$...$` vs `\(...\)`、解析器覆盖不足）记 `formula.ref_tex.status = "source_style_diff"`，写入 `summary.warnings` 与 `summary.source_style_diff=true`，不计入硬门禁、不触发 `B44`，也不拉低 formula 分。只有 PDF 本身不匹配时，源码 AST 差异才作为 `B44` 失败依据。
 * **诚实边界**：内置 AST 是轻量解析器，未覆盖所有自定义宏与高级排版；其自检解析率（`formula_ast`）**默认不硬门禁**，可用 `formula_ast_parse_gate=true` 开启。
 
 ### 对象容差与版面风格
 
-* 对象计数容差：`max(min_abs, 25% × max(a,b))`；图片更严（`min_abs=1`、20%，面积比需在 0.35–2.5）。
-* `layout_style` 比较行距/正文比（差 ≤0.20）、左右边距/页宽比（差 ≤0.06）、字号层级分布 L1/2（≤0.18）与字族分布（≤0.20）。
+* **图片逐对象匹配**：对每个放置记录页面 bbox、精确摘要（sha1）与感知签名（64 位 dHash + 平均 RGB），按签名贪心一对一匹配；支持重缩放（单对面积比 0.25–4.0）与重新编码，能识别丢图（丢 1/4 也失败）、同尺寸换图内容与重复放置；不再用全局 25% 计数容差。
+* **矢量/rule/链接近零丢失**：曲线/填充/直线矢量路径、rule（分数线、表格线）、超链接与注解要求重建侧数量**不得少于**原始侧（`rebuilt >= original`，允许一条路径拆成多条，不允许丢失 1 个填充圆或 1 条分数线或 1 个超链接）。`objects.passed` 纳入 links/annots 与 rules。
+* **bin 优先级**：`B45`（对象丢失）优先级提升到 15（在通用内容错/换序 `B40`/`B41`/`B42` 之前），使“删分数线导致内容顺序也变化”时主因归为 `B45`。
+* `layout_style` 比较行距/正文比（差 ≤0.20）、左边距/页宽比（差 ≤0.06，按页最小值再取中位）、右边距/页宽比（差 ≤0.06，**按全文档逐行右端点比值取中位数**，避免短尾页/末行缩短把右边距拉偏）、字号层级分布 L1/2（≤0.18）与字族分布（≤0.20）。
+* **独立编译（`compile.py`）**：默认连续编译 **2 遍**（如日志仍提示 `Rerun`/未解析引用则最多追加 1 遍，共至多 3 遍），保证 `\ref`/`\pageref` 不残留 `??`；显式加 `-no-shell-escape` 禁用 shell escape；每次编译前清理旧 `.pdf/.aux/.log` 等，避免失败重编复用旧 PDF。
+* **分 bin 安全不变量**：`summary.passed` 必须同时满足 `hard_gates_passed=true` 与 `hard_bin=="H1"`；`bin_hard_overrides` 中任何把失败软 bin 映射到 `H1` 的尝试会被忽略并记入 `binning.override_warnings`（无法通过覆盖把失败项洗成良品）。
 
 ### Token 估算
 
@@ -156,15 +161,31 @@ python -m latexpdfrebuild verify-corpus `
   --html out\verifier_corpus_report.html --md out\verifier_corpus_report.md
 ```
 
-当前首轮全量基线暴露的主要已知缺陷（已纳入账本 XFAIL，供后续 P0 与去特化修复对照）：
-- 蜕变不变量通过率仅 **3/11**（分页页码过滤、`\(...\)` 抽取、宏未展开 AST 硬杀、嵌套矩阵连坐、连字 token 粒度等）。
-- 核心故障 kill 率 **70.6%（12/17）**，**5 例漏检进 H1 假 PASS**（中文黑体变宋体得 100 分；丢 1/4 或 1/2 图片、同尺寸换图、丢 1/5 矢量填充圆因对象计数容差全部漏检）；软 bin 精确率仅 **47.1%**。
-- 自比基线 `ref_tex_self_ast` 仅 **15/16**（`amsmath_grids` 源码 AST 自比失败）；超过 8000 token 的均匀低熵流因 `autojunk` 导致大流单字精确定位 **0/40**。
+当前基准结果（**P0 安全修复后**，2026-12-24 全量 79 案例，`harness_issues=0`）：
+
+| 指标 | P0 修复前（首轮问题基线） | P0 修复后（当前） |
+|---|---:|---:|
+| 基线自一致性 `self_identity` / `independent_recompile` / `ref_tex_self_ast` | 16/16 · 16/16 · 15/16 | **16/16 · 16/16 · 16/16** |
+| 蜕变不变量通过率 | 3/11 (27.3%) | **8/11 (72.7%)** |
+| 核心故障 kill 率 | 12/17 (70.6%) | **16/17 (94.1%)** |
+| 核心故障漏检进 H1 假 PASS | 5 | **1**（CJK SimHei 黑体变宋体） |
+| 核心故障软 bin 精确率 | 47.1% | **94.1% (16/17)** |
+| 细微语义探测 kill 数 | 2/3 | **3/3** |
+| 大流单字精确定位（均匀低熵流 40 次） | 0/40 | **40/40** |
+
+已修复并转为账本 PASS 的 XFAIL（11 项）：`amsmath_grids` 源码 AST 自比、`paginate_newpage`、`paginate_taller_page`、`delim_dollar_to_paren_ast`、`macro_to_inline_ast`、`left_right_equiv_parens`、`drop_1_of_4_images`、`drop_1_image_of_2_scaled`、`swap_image_content_same_size`、`drop_1_of_5_tikz_fills`、`remove_hyperlink_annotation`；`adv_half_images_lost_fails_objects` 与 `adv_pure_reorder_gets_reading_order_bin` 两个对抗项也已修复。
+
+仍作为账本 XFAIL 跟踪的已知缺陷（第二批去特化/通用化范围）：
+- 蜕变误杀 3 项：`disable_ligatures`（`ffi` 连字字形 vs `f`+`f`+`i` 字符粒度）、`textwidth_narrower_prose`（行尾断词连字符 `-` 增删）、`swap_cm_to_lmodern`（LM 数学字体下 `∑` 阅读顺序差异）。
+- 核心漏检 1 项：`cjk_simhei_bold_to_simsun`（`SimHei`/黑体尚未映射为 `bold`，去掉 `\textbf` 仍得 100 分）。
+- 细微探测归因：`inline_sup_end_to_sub` 被检出但主 bin 为 `B42` 而非 `B43`（`ai_read` 下脚本空间不硬门禁，上标变下标改变了 token 顺序）。
+- AST 解析性质：`array` 列说明 `{ccc}` 混入单元格（0/4）、嵌套矩阵解析（0/3）、`\(...\)` 抽取（1/3）、`\text{}` 空格（0/1）、`\frac{a}{b}` vs `\frac{b}{a}` 相似度 1.0（2/5）。
 
 ## 7. 下一步路线（验证器继续做大做强）
 
-1. **PDF-only 公式结构抽取**：在保持重排鲁棒的前提下恢复分式/矩阵/定界符的局部结构，减少目前对 `--ref-tex` 的依赖。
-2. **更多自动重测动作**：扩展 `repair.py` 到可证明保守的 TeX 数学规范化（在安全测试覆盖后开启），并接入局部区域重测。
-3. **渲染风格/图像语义增强**：矢量路径 bbox 重叠度比对、图片内容哈希匹配（容忍压缩/缩放）、颜色与背景框检查。
-4. **真实基准标定**：在公开 arXiv TeX 源码+PDF 对上跑 `verify-batch`，校准各 profile 的 prime/降级阈值与权重，发布良率曲线。
-5. **CI 与性能**：批量并行、重复流快路径扩展、JSON schema 文件发布；待主人解冻转换器后再讨论 `convert` 接入。
+1. **第二批去特化/通用化**：字符级内容比对（连字拆字/行尾断词连字符容忍）、CJK 黑体/伪粗体与缩写粗斜体字体识别、AST 解析器修复（`array` 列说明、嵌套环境、`\(...\)`、`\text` 空格、位置敏感相似度）、MD 代码与货币 `$` 解析、KaTeX 真实渲染校验。
+2. **PDF-only 公式结构抽取**：在保持重排鲁棒的前提下恢复分式/矩阵/定界符的局部结构，减少目前对 `--ref-tex` 的依赖。
+3. **更多自动重测动作**：扩展 `repair.py` 到可证明保守的 TeX 数学规范化（在安全测试覆盖后开启），并接入局部区域重测。
+4. **渲染风格/图像语义增强**：矢量路径逐对象 bbox/签名对应、颜色与背景框检查；当前图片已支持 dHash + 平均 RGB 逐对象匹配。
+5. **真实基准标定**：在公开 arXiv TeX 源码+PDF 对上跑 `verify-batch`，校准各 profile 的 prime/降级阈值与权重，发布良率曲线。
+6. **CI 与性能**：批量并行、重复流快路径扩展、JSON schema 文件发布；待主人解冻转换器后再讨论 `convert` 接入。

@@ -17,6 +17,131 @@ from .tokens import GlyphToken
 
 _STYLE_FIELDS = ("weight", "slant", "family", "caps", "size_tier")
 
+# Alignment thresholds.  difflib's autojunk heuristic silently drops all
+# "popular" characters once a stream exceeds 200 elements, which destroyed
+# localization on large uniform/low-entropy streams (a single edit reported
+# thousands of replacements).  Instead we use exact difflib only on small
+# sub-ranges and a linear prefix/suffix + anchored splitter for large ones.
+_SMALL_ALIGN_BUDGET = 400_000  # na * nb product for exact SequenceMatcher
+_ANCHOR_K = 12
+_MAX_ANCHOR_DEPTH = 32
+
+
+def _find_anchor(
+    a: list[str], b: list[str], i1: int, i2: int, j1: int, j2: int,
+) -> tuple[int, int, int] | None:
+    """Find a shared k-gram between two large ranges (sampled, linear time).
+
+    Same-offset matches are preferred so substitutions stay localized instead
+    of being decomposed into insert+delete around a shifted anchor.
+    """
+    na, nb = i2 - i1, j2 - j1
+    k = _ANCHOR_K
+    if na < k or nb < k:
+        return None
+
+    def extend(ai: int, bj: int) -> tuple[int, int, int]:
+        length = k
+        while ai + length < i2 and bj + length < j2 and a[ai + length] == b[bj + length]:
+            length += 1
+        while ai > i1 and bj > j1 and a[ai - 1] == b[bj - 1]:
+            ai -= 1
+            bj -= 1
+            length += 1
+        return ai, bj, length
+
+    # 1) Same-offset anchors (equal-length edits, substitutions).
+    common = min(na, nb)
+    stride_off = max(1, common // 4000)
+    for pos in range(0, common - k + 1, stride_off):
+        ai, bj = i1 + pos, j1 + pos
+        ok = True
+        for t in range(k):
+            if a[ai + t] != b[bj + t]:
+                ok = False
+                break
+        if ok:
+            return extend(ai, bj)
+
+    # 2) General sampled k-gram anchors (insertions/deletions shifting offset).
+    stride_b = max(1, nb // 4000)
+    stride_a = max(1, na // 4000)
+    index: dict[tuple[str, ...], int] = {}
+    for pos in range(j1, j2 - k + 1, stride_b):
+        gram = tuple(b[pos:pos + k])
+        index.setdefault(gram, pos)
+    for pos in range(i1, i2 - k + 1, stride_a):
+        gram = tuple(a[pos:pos + k])
+        bpos = index.get(gram)
+        if bpos is None:
+            continue
+        return extend(pos, bpos)
+    return None
+
+
+def _align_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
+    """Return difflib-style opcodes with exact localization and no autojunk."""
+    if a == b:
+        return [("equal", 0, len(a), 0, len(b))] if a else []
+    out: list[tuple[str, int, int, int, int]] = []
+
+    def emit(tag: str, i1: int, i2: int, j1: int, j2: int) -> None:
+        if i1 == i2 and j1 == j2:
+            return
+        if out:
+            pt, pi1, pi2, pj1, pj2 = out[-1]
+            if pt == tag and pi2 == i1 and pj2 == j1:
+                out[-1] = (tag, pi1, i2, pj1, j2)
+                return
+        out.append((tag, i1, i2, j1, j2))
+
+    def align_middle(i1: int, i2: int, j1: int, j2: int, depth: int) -> None:
+        na, nb = i2 - i1, j2 - j1
+        if na == 0 and nb == 0:
+            return
+        if na == 0:
+            emit("insert", i1, i1, j1, j2)
+            return
+        if nb == 0:
+            emit("delete", i1, i2, j1, j1)
+            return
+        if na * nb <= _SMALL_ALIGN_BUDGET:
+            sm = difflib.SequenceMatcher(None, a[i1:i2], b[j1:j2], autojunk=False)
+            for tag, x1, x2, y1, y2 in sm.get_opcodes():
+                emit(tag, i1 + x1, i1 + x2, j1 + y1, j1 + y2)
+            return
+        anchor = None if depth >= _MAX_ANCHOR_DEPTH else _find_anchor(a, b, i1, i2, j1, j2)
+        if anchor is None:
+            n = min(na, nb)
+            emit("replace", i1, i1 + n, j1, j1 + n)
+            if na > n:
+                emit("delete", i1 + n, i2, j1 + n, j1 + n)
+            if nb > n:
+                emit("insert", i1 + n, i1 + n, j1 + n, j2)
+            return
+        ai, bj, length = anchor
+        align_range(i1, ai, j1, bj, depth + 1)
+        emit("equal", ai, ai + length, bj, bj + length)
+        align_range(ai + length, i2, bj + length, j2, depth + 1)
+
+    def align_range(i1: int, i2: int, j1: int, j2: int, depth: int) -> None:
+        p1, q1 = i1, j1
+        while p1 < i2 and q1 < j2 and a[p1] == b[q1]:
+            p1 += 1
+            q1 += 1
+        if p1 > i1:
+            emit("equal", i1, p1, j1, q1)
+        p2, q2 = i2, j2
+        while p2 > p1 and q2 > q1 and a[p2 - 1] == b[q2 - 1]:
+            p2 -= 1
+            q2 -= 1
+        align_middle(p1, p2, q1, q2, depth)
+        if p2 < i2:
+            emit("equal", p2, i2, q2, j2)
+
+    align_range(0, len(a), 0, len(b), 0)
+    return out
+
 
 def _tok_dict(t: GlyphToken) -> dict[str, Any]:
     return t.brief()
@@ -67,11 +192,11 @@ def compare_streams(
     oa = [t.text for t in original]
     ob = [t.text for t in rebuilt]
     same_multiset = Counter(oa) == Counter(ob)
-    autojunk = max(len(oa), len(ob)) > 8000
+    autojunk = False
     if oa == ob:
         opcodes = [("equal", 0, len(oa), 0, len(ob))]
     else:
-        opcodes = difflib.SequenceMatcher(a=oa, b=ob, autojunk=autojunk).get_opcodes()
+        opcodes = _align_opcodes(oa, ob)
 
     missing: list[dict[str, Any]] = []
     extra: list[dict[str, Any]] = []

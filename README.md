@@ -95,36 +95,115 @@ LuaTeX), then compared with the original PDF:
 A page that differs is reported as `shifted` or `different` with the first
 5000 mismatching glyphs in the JSON report.
 
-### Verifier v2 (experimental, independent of `convert`)
+### Verifier v2 — multi-dimensional acceptance, ATE binning and corpus benchmark
 
-A new standalone verifier lives in `src/latexpdfrebuild/verification/`.  It
-targets semantic correctness and human visual/style closeness rather than
-exact pagination, and classifies results with **ATE-style hard bins (H1–H5) and
-soft bins (Bxx)** plus 0–100 scores:
+A standalone verifier lives in `src/latexpdfrebuild/verification/`. It is
+**independent of `convert`** and targets the two product goals directly:
 
-* **content** — reading-order text/math token stream; ignores line breaks, page
-  breaks, page count and font family names;
-* **formula / style** — formula structure AST comparison when source `.tex` is
-  provided (`--ref-tex`), script-offset diagnostics, and bold/italic/family-class/
-  size-tier checks (font family names are collapsed);
-* **objects** — images, curved/filled vector drawings, rules and links, closing
-  silent-drop blind spots;
-* **layout_style & artifacts** — page-independent typographic metrics, `.tex`/`.md`
-  syntax and semantic-environment audits, layout-clone noise, KaTeX risk patterns
-  and token estimates.
+1. **AI-readable output**: text/formula content must be semantically exact
+   (zero missing/extra/substituted characters or formula errors) while being far
+   more token-efficient than raw PDF;
+2. **human-visible closeness**: typographic style classes (bold / italic /
+   small caps / family class / relative size tier) and formula layout must
+   match; **line breaks, pagination, page count and font family names are
+   explicitly ignored**, so semantic reflow is never punished.
 
-It also supports compiling a `.tex` in an isolated work directory, deterministic
-Markdown repair-and-retest, batch first-pass yield (FPY) / final yield with
-failure Pareto tables, self-contained HTML reports with page defect maps, and
-mutation-based self-calibration.  See [docs/VERIFIER.md](docs/VERIFIER.md),
-[docs/BINNING.md](docs/BINNING.md) and [docs/TESTING.md](docs/TESTING.md).
+#### What the verifier can do
 
-It also ships with a **high-complexity corpus benchmark** (`verify-corpus`):
-16 self-authored multi-engine LaTeX templates (CM/Palatino/libertine/newtx,
-xeCJK, Unicode math, TikZ/PNG/table rules, two-column, 16k-token dense prose),
-11 metamorphic relations, 20 injected-fault mutants, seeded stream/AST fuzz
-properties, adversarial unit probes, and a **baseline ledger** that separates
-new regressions from known XFAIL defects (XPASS reported when fixed).
+| Dimension | What is measured |
+|---|---|
+| `content` | Reading-order text/math glyph stream (with ligature-safe symbols, math-alphabet folding). Ignores line/page breaks, page count, running headers/footers and page numbers. Long streams (>8000 tokens) are aligned exactly (prefix/suffix + anchored splitting, **no difflib `autojunk`**), so a 1-character edit in a 16k-token document is localized to exactly 1 substitution. |
+| `style` | Per-token style classes `(weight, slant, family, caps, size_tier)` with font-family names collapsed (`CMBX12` ≈ `LMRoman-Bold`); reports bold/italic preservation F1. |
+| `formula` | Script spatial offsets (sup/sub baseline shift in em) on every profile, plus optional `--ref-tex` TeX-source formula AST comparison (exact match, AST label-multiset Dice similarity). When the rendered PDF already matches, source-level AST differences are recorded as `source_style_diff` warnings instead of hard failures (macro spelling / `\(...\)` / parser gaps are not false-killed). |
+| `objects` | **Per-object image matching** by exact digest + 64-bit dHash + mean RGB (detects dropped images, same-size image content swaps, tolerates rescaling/re-encoding), plus **near-zero-loss** checks on curved/filled/straight vector drawings, rules (fraction bars, table rules), hyperlinks and annotations. No global 25% count tolerance. |
+| `layout_style` | Page-independent typographic metrics: line-pitch ratio, left/right margin ratios (right margin from per-row endpoints median), size-tier and family-class distributions. Drift is conditional (`B20/H2`) in `ai_read`/`visual`, hard (`H4`) in `facsimile`. |
+| `artifacts` | `.tex`/`.md` syntax balance, semantic environment counts, layout-clone noise density, KaTeX risk commands, formula AST parse rate, and heuristic token estimates (MD vs TeX vs PDF plain text). |
+
+Classification follows **ATE-style binning** (see [docs/BINNING.md](docs/BINNING.md)):
+
+* **Hard bins** `H1` deliver / `H2` conditional / `H3` repair-and-retest /
+  `H4` hard reject / `H5` invalid or verifier abort (not counted as a converter
+  defect).
+* **Soft bins** `Bxx` with stable codes, priority arbitration, secondary bins,
+  retestability and action hints (`B40` text substitution, `B41` missing/extra,
+  `B42` reading order, `B43` script placement, `B44` formula structure, `B45`
+  object loss, `B47` style loss, `B30` Markdown KaTeX risk, …).
+* **Safety invariants**: `summary.passed` requires **both** all hard gates
+  passing and `hard_bin == H1`; a failing soft bin can never be promoted to H1
+  through `bin_hard_overrides` (the attempt is ignored and reported in
+  `binning.override_warnings`).
+* **Continuous scores** 0–100 per dimension and profile-weighted composite,
+  with three profiles: `ai_read` (semantic/token first), `visual` (visual
+  closeness), `facsimile` (strict script/layout gates).
+
+Workflows built on top of the measurements:
+
+* `verify-doc` — single document, JSON + self-contained HTML report with page
+  thumbnails and bbox defect overlays; can compile a `.tex` in an isolated work
+  directory (**2 passes by default**, up to 3 when rerun warnings remain,
+  `-no-shell-escape` enforced, stale PDFs cleaned), and can run deterministic
+  Markdown KaTeX-risk repair + retest without overwriting the input.
+* `verify-batch` — manifest or directory batch; first-pass yield (FPY), final
+  yield after retest, hard/soft bin distributions and failure Pareto tables
+  (H5 excluded).
+* `verify-selftest` — golden baseline + 5 controlled mutant PDFs self-calibration.
+* `verify-corpus` — high-complexity benchmark with **16 self-authored
+  multi-engine LaTeX templates** (CM macros, Palatino/libertine/newtx, xeCJK
+  SimSun/SimHei/KaiTi, unicode-math, amsmath grids, 4 PNGs + TikZ paths, table
+  rules, two-column, hyperref/footnotes, 16k-token dense multipage), **11
+  metamorphic relations** (pagination, paper height, `$...$`→`\(...\)`, macro
+  expansion, `\left/\right`, ligatures off, font swap, narrower text width),
+  **20 injected-fault mutants** (17 core + 3 subtle), **seeded stream/AST
+  property fuzz** and adversarial units, and a **baseline ledger**
+  (`tests/verifier_corpus_baseline.json`) that separates new regressions from
+  known XFAIL defects and reports XPASS when a known defect is fixed.
+
+Current corpus snapshot (post-P0 fixes, 2026-12-24, `verify-corpus` full run):
+
+| Metric | Result |
+|---|---|
+| Baseline self-consistency (`self_identity` / `independent_recompile` / `ref_tex_self_ast`) | 16/16, 16/16, 16/16 |
+| Metamorphic invariants (should not be false-rejected) | 8/11 (72.7%) |
+| Core fault kill rate / H1 false-PASS escapes | 16/17 (94.1%) / 1 |
+| Core fault soft-bin accuracy | 16/17 (94.1%) |
+| Subtle semantic probes killed | 3/3 |
+| Seeded stream/AST strict properties | all 8 strict properties 100% (e.g. large-stream single-edit localization 40/40) |
+
+See [docs/VERIFIER.md](docs/VERIFIER.md), [docs/BINNING.md](docs/BINNING.md)
+and [docs/TESTING.md](docs/TESTING.md).
+
+#### Boundaries — what it does not do (honest limits)
+
+* **Scope**: only born-digital PDFs produced by a TeX engine (`pdfTeX`,
+  `XeTeX`, `LuaTeX`, `dvipdfmx`). No OCR, no scans, no Word/browser PDFs;
+  non-TeX or encrypted/corrupt inputs go to `H5` (`B90`/`B91`), and verifier
+  crashes go to `B99` (invalid test, never counted as a converter defect).
+* **Not pixel-exact**: the verifier intentionally ignores line breaks, page
+  breaks, page count and font family names. It does not check per-page pixel
+  similarity, exact coordinates or exact font names; `facsimile` only tightens
+  script/layout/style gates, it is still not a pixel-diff or full facsimile
+  proof.
+* **Semantic structure is audited, not proven**: `.tex`/`.md` checks cover
+  syntax balance, semantic environment counts, layout-clone noise density,
+  KaTeX risks and token estimates. They do not prove that the reconstructed
+  LaTeX/Markdown uses the *best* semantic markup (e.g. theorem vs plain text)
+  or recover the original source (LaTeX→PDF is many-to-one).
+* **Formula AST is a lightweight parser**: it covers common math constructs
+  and command aliases, not every macro/package or advanced layout. Its parse
+  rate is not a default hard gate; when the PDF matches, `--ref-tex` AST
+  differences are advisory (`source_style_diff`). Known AST parser gaps
+  (array column specs treated as cells, nested grids, `\(...\)` extraction,
+  order-insensitive similarity) are tracked as XFAIL in the corpus ledger.
+* **Known XFAIL defects currently tracked**: CJK bold recognition
+  (`SimHei`/黑体 not yet mapped to `bold`, so removing `\textbf` around a
+  SimHei phrase can still pass as `H1`), ligature glyph granularity (`ﬁ` vs
+  `f`+`i`), line-end hyphenation changes (`-` inserted/removed by line
+  breaking), and occasional reading-order differences for large operators
+  under an alternate math font.
+* **Token estimates are heuristic** (deterministic approximation), not a
+  specific model tokenizer; use them for relative MD/TeX/PDF comparison only.
+* **Converter untouched**: this verifier is experimental and does not modify
+  the legacy `verify` or `convert` pipelines.
 
 ```powershell
 python -m latexpdfrebuild verify-doc original.pdf rebuilt.pdf `
@@ -205,6 +284,16 @@ python -m unittest discover -s tests -v
 - `tests/test_tikz_unsupported.py` builds a complex TikZ figure and asserts
   that v0.1 reports it as unsupported and fails the roundtrip (no false pass).
 - `tests/test_unit.py` covers scope rejection, math normalization and helpers.
+- `tests/test_verifier_v2.py`, `tests/test_verifier_v2_bins.py`,
+  `tests/test_verifier_v2_p0.py` cover verifier v2 style/content/objects/AST
+  checks, ATE binning and the P0 safety fixes (near-zero object loss,
+  autojunk-free large-stream alignment, two-pass/shell-escape-off compilation,
+  `source_style_diff`, H1 override protection).
+- `tests/test_verifier_corpus.py` is the corpus regression gate: transform
+  anchor/non-identity self-checks, strict stream/AST properties, baseline
+  ledger integrity and a smoke benchmark run with `regression_count == 0`
+  against `tests/verifier_corpus_baseline.json` (skips compile parts without
+  TeX engines).
 
 Acceptance numbers and exact commands are in
 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).

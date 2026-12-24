@@ -171,8 +171,13 @@ def _verify_once(
             if check_objects:
                 objects = compare_inventory(inventory_pdf(str(original)), inventory_pdf(str(rebuilt_path)))
                 rules_o, rules_r = int(orig_stream["rule_count"]), int(reb_stream["rule_count"])
-                rules_ok = _count_ok(rules_o, rules_r, min_abs=2, rel=0.25)
-                objects["rules"] = {"passed": rules_ok, "original": rules_o, "rebuilt": rules_r}
+                # Near-zero loss: a rebuilt document must not lose rules
+                # (fraction bars, table rules); extra rules from reflow are ok.
+                rules_ok = rules_r >= rules_o
+                objects["rules"] = {
+                    "passed": rules_ok, "original": rules_o, "rebuilt": rules_r,
+                    "lost": max(0, rules_o - rules_r),
+                }
                 objects["passed"] = bool(objects["passed"] and rules_ok)
                 if not rules_ok:
                     objects.setdefault("failures", []).append("rules")
@@ -225,6 +230,38 @@ def _verify_once(
     facts["layout_style"] = layout_style
     facts["not_run"] = not_run
 
+    # Did the rendered PDF itself already match (content + style + objects)?
+    # Source-level TeX AST differences are only hard failures when the rendered
+    # output does not match; otherwise they are recorded as source_style_diff.
+    pdf_core_matched = bool(
+        abort is None
+        and content.get("status") == "pass"
+        and int(style.get("mismatch_count") or 0) == 0
+        and bool(objects.get("passed", False))
+        and (compile_info is None or bool(compile_info.get("compiled")))
+    )
+    if ref_formula is not None:
+        ref_exact = bool(
+            ref_formula.get("formula_count_match")
+            and ref_formula.get("exact_formula_count") == ref_formula.get("original_formulas")
+        )
+        ref_formula["exact_match"] = ref_exact
+        if ref_exact:
+            ref_formula["status"] = "exact"
+        elif pdf_core_matched:
+            ref_formula["status"] = "source_style_diff"
+            ref_formula["note"] = (
+                "PDF content/style/objects matched; source-level AST difference "
+                "is treated as a TeX spelling/macro/parser note, not a hard failure"
+            )
+        else:
+            ref_formula["status"] = "mismatch"
+
+    ref_formula_ok = ref_formula is None or ref_formula.get("status") in ("exact", "source_style_diff")
+    warnings: list[str] = []
+    if ref_formula is not None and ref_formula.get("status") == "source_style_diff":
+        warnings.append("source_style_diff")
+
     spatial_hard_gate = bool(cfg.get("spatial_script_hard_gate", False))
     hard_gates_ok = (
         abort is None
@@ -234,7 +271,7 @@ def _verify_once(
         and objects.get("status") != "not_run"
         and bool(objects.get("passed"))
         and style.get("mismatch_count", 0) == 0
-        and (ref_formula is None or (ref_formula.get("formula_count_match") and ref_formula.get("exact_formula_count") == ref_formula.get("original_formulas")))
+        and ref_formula_ok
         and (compile_info is None or bool(compile_info.get("compiled")))
         and (tex_audit is None or bool(tex_audit.get("syntax_ok")))
         and (md_audit is None or bool(md_audit.get("passed")))
@@ -262,13 +299,9 @@ def _verify_once(
         "artifacts": (("pass" if artifacts.get("passed") else "fail") if artifacts.get("provided") else None),
         "compile": (("pass" if compile_info.get("compiled") else "fail") if compile_info else None),
     }
-    ref_exact_ok = (
-        ref_formula is None
-        or (ref_formula.get("formula_count_match") and ref_formula.get("exact_formula_count") == ref_formula.get("original_formulas"))
-    )
     formula_status = (
         "not_run" if (ref_formula is None and content.get("status") == "not_run")
-        else "pass" if ((content.get("status") != "not_run" and content.get("passed")) and ref_exact_ok)
+        else "pass" if ((content.get("status") != "not_run" and content.get("passed")) and ref_formula_ok)
         else "fail"
     )
     spatial_warning = (
@@ -294,6 +327,7 @@ def _verify_once(
         "formula": {
             "status": formula_status,
             "ref_tex": ref_formula,
+            "pdf_core_matched": pdf_core_matched,
             "spatial_mismatches": spatial.get("mismatch_count"),
             "spatial_hard_gate": spatial_hard_gate,
         },
@@ -306,6 +340,8 @@ def _verify_once(
             "hard_gates_passed": hard_gates_ok,
             "dimensions": dimensions,
             "not_run": list(not_run),
+            "warnings": warnings,
+            "source_style_diff": ("source_style_diff" in warnings),
             "spatial_script_warning": spatial_warning,
             "spatial_script_gate": spatial_hard_gate,
         },
@@ -316,7 +352,9 @@ def _verify_once(
     report["binning"] = binning
     report["bin"] = binning
     hb = binning["hard_bin"]
-    report["summary"]["passed"] = hb == "H1"
+    # A pass requires BOTH all hard gates and a non-failing ATE bin; a failing
+    # soft bin can never be overridden into H1 (see binning.evaluate_bins).
+    report["summary"]["passed"] = bool(hb == "H1" and hard_gates_ok)
     report["summary"]["bin"] = binning["label"]
     report["summary"]["disposition"] = binning["disposition"]
     report["summary"]["verdict"] = {

@@ -40,7 +40,7 @@ SOFT_BIN_DEFS: dict[str, dict[str, Any]] = {
     "B42": {"name": "READING_ORDER", "title": "阅读顺序错乱", "hard_bin": "H4", "priority": 22, "retestable": False, "action": "修复行/块/阅读顺序重建", "description": "字符集合一致但顺序不一致（串行或重排错位）"},
     "B43": {"name": "FORMULA_SCRIPT", "title": "公式上下标/极限位置错误", "hard_bin": "H4", "priority": 10, "retestable": True, "action": "交由结构反演候选比较 sup/sub 归属后重测", "description": "脚本字号字符的 super/sub 空间归属与原 PDF 不同"},
     "B44": {"name": "FORMULA_STRUCTURE", "title": "公式结构不一致", "hard_bin": "H4", "priority": 11, "retestable": True, "action": "按公式结构差异重解析该区域", "description": "公式 AST/数量与参考源码不一致，或整组公式结构门禁失败"},
-    "B45": {"name": "OBJECT_LOSS", "title": "图片/矢量/规则/链接丢失", "hard_bin": "H4", "priority": 25, "retestable": True, "action": "检查未建模图形对象并用嵌入/矢量化兜底", "description": "图片、曲线/填充矢量、规则或链接数量/面积超出容差"},
+    "B45": {"name": "OBJECT_LOSS", "title": "图片/矢量/规则/链接丢失", "hard_bin": "H4", "priority": 15, "retestable": True, "action": "检查未建模图形对象并用嵌入/矢量化兜底", "description": "图片、曲线/填充矢量、规则或链接丢失或内容被替换"},
     "B46": {"name": "TEX_COMPILE_FAIL", "title": "TEX 编译失败或超时", "hard_bin": "H4", "priority": 30, "retestable": True, "action": "查看 compile log，换引擎重试一次或修复源码", "description": ".tex 编译返回非零、超时或未生成 PDF"},
     "B47": {"name": "STYLE_LOSS", "title": "粗体/斜体/样式类别丢失", "hard_bin": "H4", "priority": 35, "retestable": True, "action": "修复样式类别映射或模板声明后重测", "description": "粗体、斜体、字族类或小型大写差异超出 profile 容差"},
     "B48": {"name": "OUTPUT_PDF_UNREADABLE", "title": "重建 PDF 不可读/缺失", "hard_bin": "H4", "priority": 28, "retestable": True, "action": "重新生成或编译重建 PDF", "description": "目标重建 PDF 不存在、损坏、加密或无页面"},
@@ -133,6 +133,29 @@ def _bin_entry(code: str, hard_bin_override: Optional[str], evidence: dict[str, 
     }
 
 
+def _pdf_core_matched(report: dict[str, Any], facts: dict[str, Any]) -> bool:
+    """True when rendered PDF content, style and objects already match.
+
+    Used to decide whether a source-level TeX AST difference is a hard failure
+    or merely a source-spelling note (``source_style_diff``).
+    """
+    if report.get("abort"):
+        return False
+    compile_info = facts.get("compile")
+    if compile_info is not None and not compile_info.get("compiled", False):
+        return False
+    content = report.get("content") or {}
+    style = report.get("style") or {}
+    objects = report.get("objects") or {}
+    if content.get("status") == "not_run" or not content.get("passed"):
+        return False
+    if int(style.get("mismatch_count") or 0) != 0:
+        return False
+    if not objects.get("passed", False):
+        return False
+    return True
+
+
 def evaluate_bins(
     report: dict[str, Any],
     *,
@@ -147,16 +170,33 @@ def evaluate_bins(
     cfg = get_profile_config(profile, overrides)
     abort = report.get("abort")
     facts = report.get("_facts", {})
+    hard_gate_ok = False
 
     hits: list[dict[str, Any]] = []
+    override_warnings: list[dict[str, Any]] = []
 
     def add(code: str, evidence: Optional[dict[str, Any]] = None) -> None:
+        default_hb = SOFT_BIN_DEFS[code]["hard_bin"]
         hb_override = cfg.get("bin_hard_overrides", {}).get(code)
         # B22 default hard bin depends on profile: ai_read -> H3, visual -> skip/not triggered
         if code == "B22" and hb_override is None:
             hb_override = "H3"
         if code == "B20" and hb_override is None:
             hb_override = cfg.get("layout_drift_hard_bin", "H2")
+        if hb_override is not None:
+            if hb_override not in HARD_BINS:
+                override_warnings.append({
+                    "code": code, "requested": hb_override, "applied": None,
+                    "reason": "unknown hard bin in bin_hard_overrides; ignored",
+                })
+                hb_override = None
+            elif default_hb != "H1" and hb_override == "H1":
+                # Safety: a failing soft bin can never be overridden into H1 (pass).
+                override_warnings.append({
+                    "code": code, "requested": "H1", "applied": default_hb,
+                    "reason": "failing soft bins cannot be mapped to H1; kept default hard bin",
+                })
+                hb_override = None
         hits.append(_bin_entry(code, hb_override, evidence or {}))
 
     # 1) Test-abort / invalid bins take precedence and skip conversion verdict.
@@ -182,9 +222,18 @@ def evaluate_bins(
             ref_formula = facts.get("ref_formula")
 
             if content.get("status") != "not_run" and not content.get("passed"):
-                if content.get("missing_count", 0) or content.get("extra_count", 0):
+                if content.get("same_multiset"):
+                    # Same character multiset but different order: reading-order defect,
+                    # even when SequenceMatcher decomposes the reorder into del+ins.
+                    add("B42", {
+                        "substitutions": content.get("substitution_count"),
+                        "missing": content.get("missing_count"),
+                        "extra": content.get("extra_count"),
+                        "same_multiset": True,
+                    })
+                elif content.get("missing_count", 0) or content.get("extra_count", 0):
                     add("B41", {"missing": content.get("missing_count"), "extra": content.get("extra_count")})
-                elif content.get("substitution_count", 0) and not content.get("same_multiset"):
+                elif content.get("substitution_count", 0):
                     add("B40", {"substitutions": content.get("substitution_count")})
                 else:
                     add("B42", {"substitutions": content.get("substitution_count"), "same_multiset": content.get("same_multiset")})
@@ -197,12 +246,18 @@ def evaluate_bins(
                     ref_formula.get("formula_count_match")
                     and ref_formula.get("exact_formula_count") == ref_formula.get("original_formulas")
                 )
-                if not exact_ok:
+                # A source-level AST difference (macro spelling, \(...\) vs $...$,
+                # parser gaps) must not hard-kill a document whose rendered PDF
+                # content/style/objects already match; it is reported as
+                # ``source_style_diff`` instead.  Only when the PDF itself does
+                # not match is a source AST difference a primary B44 failure.
+                if not exact_ok and not _pdf_core_matched(report, facts):
                     add("B44", {
                         "original_formulas": ref_formula.get("original_formulas"),
                         "rebuilt_formulas": ref_formula.get("rebuilt_formulas"),
                         "exact_formula_count": ref_formula.get("exact_formula_count"),
                         "mean_ast_similarity": ref_formula.get("mean_ast_similarity"),
+                        "source_style_diff": bool(ref_formula.get("source_style_diff")),
                     })
 
             objects = report.get("objects") or {}
@@ -262,11 +317,8 @@ def evaluate_bins(
                 ("spatial", (report.get("spatial") or {}).get("status")),
             ) if st == "not_run"]
         ))
-        hard_gate_ok = bool(
-            not hits
-            or all(h["code"] in ("B10", "B11") for h in hits)
-        ) and (report.get("summary", {}).get("hard_gates_passed") is True)
 
+        hard_gate_ok = report.get("summary", {}).get("hard_gates_passed") is True
         if not hits and hard_gate_ok:
             score = report.get("scores", {}).get("composite") or 0.0
             if score >= float(cfg["prime_score_min"]):
@@ -291,6 +343,16 @@ def evaluate_bins(
     if not effective:
         effective = [_bin_entry("B89", None, {})]
 
+    # Hard safety invariant: H1 (pass) is only possible when hard gates passed
+    # and no failing soft bin was triggered.
+    hard_gate_ok = bool(
+        report.get("summary", {}).get("hard_gates_passed") is True
+        and (not effective or all(h["code"] in ("B10", "B11") for h in effective))
+    )
+    if effective[0]["hard_bin"] == "H1" and not hard_gate_ok:
+        forced = _bin_entry("B89", None, {"reason": "H1 requires hard_gates_passed=true"})
+        effective = [forced] + [h for h in effective if h["code"] != "B89"]
+
     primary = effective[0]
     not_run_items = facts.get("not_run", [])
     return {
@@ -312,5 +374,6 @@ def evaluate_bins(
         ],
         "all_bins": [h["code"] for h in effective],
         "not_run": not_run_items,
+        "override_warnings": override_warnings,
         "evidence": primary["evidence"],
     }
