@@ -95,6 +95,41 @@ LuaTeX), then compared with the original PDF:
 A page that differs is reported as `shifted` or `different` with the first
 5000 mismatching glyphs in the JSON report.
 
+### Verifier v2 (experimental, independent of `convert`)
+
+A new standalone verifier lives in `src/latexpdfrebuild/verification/`.  It
+targets semantic correctness and human visual/style closeness rather than
+exact pagination, and classifies results with **ATE-style hard bins (H1–H5) and
+soft bins (Bxx)** plus 0–100 scores:
+
+* **content** — reading-order text/math token stream; ignores line breaks, page
+  breaks, page count and font family names;
+* **formula / style** — formula structure AST comparison when source `.tex` is
+  provided (`--ref-tex`), script-offset diagnostics, and bold/italic/family-class/
+  size-tier checks (font family names are collapsed);
+* **objects** — images, curved/filled vector drawings, rules and links, closing
+  silent-drop blind spots;
+* **layout_style & artifacts** — page-independent typographic metrics, `.tex`/`.md`
+  syntax and semantic-environment audits, layout-clone noise, KaTeX risk patterns
+  and token estimates.
+
+It also supports compiling a `.tex` in an isolated work directory, deterministic
+Markdown repair-and-retest, batch first-pass yield (FPY) / final yield with
+failure Pareto tables, self-contained HTML reports with page defect maps, and
+mutation-based self-calibration.  See [docs/VERIFIER.md](docs/VERIFIER.md) and
+[docs/BINNING.md](docs/BINNING.md).
+
+```powershell
+python -m latexpdfrebuild verify-doc original.pdf rebuilt.pdf `
+  --tex rebuilt.tex --md rebuilt.md --profile ai_read `
+  --retest --save-json out\verify.json --html out\verify.html
+
+python -m latexpdfrebuild verify-batch manifest.json --retest --min-yield 0.95 --out batch.json --html batch.html
+python -m latexpdfrebuild verify-selftest
+```
+
+Legacy `verify` and `convert` are unchanged.
+
 ### Deterministic layout closure
 
 Two measured, deterministic mechanisms make the recompiled page agree with
