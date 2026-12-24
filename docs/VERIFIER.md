@@ -14,10 +14,10 @@
 
 | 报告字段 | 测什么 | 关键口径 |
 |---|---|---|
-| `content` | 阅读顺序文本/数学符号流 | 忽略换行、分页、页眉页脚（重复行/页码）与字体名；漏、多、替换即失败 |
-| `formula` / `spatial` | 公式脚本偏移诊断 + 可选源码 AST 对比 | `ref_tex` AST 默认硬门禁；PDF 脚本空间偏移在 `ai_read`/`visual` 默认只告警（`facsimile` 硬门禁） |
+| `content` | 阅读顺序文本/数学符号流 + 单词空格边界 | 忽略换行、分页、严格页眉页脚与字体名；漏、多、替换、词间空格粘连即失败；`²`/`₂` 不做普通数字 NFKC 折叠；页码只认数字/`Page N`/大写规范罗马数字且限制在页眉页脚边缘带 |
+| `formula` / `spatial` | 公式脚本偏移诊断 + 可选源码 AST 对比 | 上下标角色翻转（sup↔sub）在全部 profile 默认硬门禁（`spatial_role_hard_gate=true`，`B43/H4`）；纯 `dy` 偏移在 `ai_read`/`visual` 只告警（`facsimile` 全量硬门禁）；`formula.status` 同步反映脚本门禁结果 |
 | `style` | 逐 token 样式类别 | `(weight, slant, family, caps, size_tier)`；字体族折叠（CMBX≈LMRoman-Bold）；另报粗体/斜体保持 F1 |
-| `objects` | 图片、曲线/填充/直线路径、rule、链接 | 容差计数与面积比；抓静默丢图/丢 TikZ/丢表格线 |
+| `objects` | 图片、曲线/填充/直线路径、rule、链接 | 图片 dHash+RGB 逐对象匹配 + 图片相对顺序不变量；矢量/rule/链接近零丢失 + 超链接 URI 目标非丢失；提取异常 fail-closed |
 | `layout_style` | 行距比、左右边距比、字号层级分布、字族分布 | 页无关风格近似，超差进 H2 条件交付（`facsimile` 为 H4） |
 | `artifacts` | `.tex` / `.md` 审计与 token 估算 | 语法平衡、语义环境统计、布局噪声密度、KaTeX 风险命令、公式 AST 解析率 |
 
@@ -161,25 +161,34 @@ python -m latexpdfrebuild verify-corpus `
   --html out\verifier_corpus_report.html --md out\verifier_corpus_report.md
 ```
 
-当前基准结果（**P0 安全修复后**，2026-12-24 全量 79 案例，`harness_issues=0`）：
+当前基准结果（**P0 + 方案 A 安全修复后**，2026-12-24 全量 79 案例，`harness_issues=0`，全量与 smoke 均 **0 账本回归**）：
 
-| 指标 | P0 修复前（首轮问题基线） | P0 修复后（当前） |
-|---|---:|---:|
-| 基线自一致性 `self_identity` / `independent_recompile` / `ref_tex_self_ast` | 16/16 · 16/16 · 15/16 | **16/16 · 16/16 · 16/16** |
-| 蜕变不变量通过率 | 3/11 (27.3%) | **8/11 (72.7%)** |
-| 核心故障 kill 率 | 12/17 (70.6%) | **16/17 (94.1%)** |
-| 核心故障漏检进 H1 假 PASS | 5 | **1**（CJK SimHei 黑体变宋体） |
-| 核心故障软 bin 精确率 | 47.1% | **94.1% (16/17)** |
-| 细微语义探测 kill 数 | 2/3 | **3/3** |
-| 大流单字精确定位（均匀低熵流 40 次） | 0/40 | **40/40** |
+| 指标 | P0 修复前（首轮问题基线） | P0 修复后 | 方案 A 后（当前） |
+|---|---:|---:|---:|
+| 基线自一致性 `self_identity` / `independent_recompile` / `ref_tex_self_ast` | 16/16 · 16/16 · 15/16 | 16/16 · 16/16 · 16/16 | **16/16 · 16/16 · 16/16** |
+| 蜕变不变量通过率 | 3/11 (27.3%) | 8/11 (72.7%) | **8/11 (72.7%)** |
+| 核心故障 kill 率 | 12/17 (70.6%) | 16/17 (94.1%) | **16/17 (94.1%)** |
+| 核心故障漏检进 H1 假 PASS | 5 | 1 | **1**（CJK SimHei 黑体变宋体） |
+| 核心故障软 bin 精确率 | 47.1% | 94.1% (16/17) | **94.1% (16/17)** |
+| 细微语义探测 kill 数 / 软 bin 精确率 | 2/3 / — | 3/3 / 66.7% | **3/3 / 100% (3/3)** |
+| 大流单字精确定位（均匀低熵流 40 次） | 0/40 | 40/40 | **40/40** |
+| 对抗项符合理想预期 | 0/8 | 2/8 | **3/8** |
 
-已修复并转为账本 PASS 的 XFAIL（11 项）：`amsmath_grids` 源码 AST 自比、`paginate_newpage`、`paginate_taller_page`、`delim_dollar_to_paren_ast`、`macro_to_inline_ast`、`left_right_equiv_parens`、`drop_1_of_4_images`、`drop_1_image_of_2_scaled`、`swap_image_content_same_size`、`drop_1_of_5_tikz_fills`、`remove_hyperlink_annotation`；`adv_half_images_lost_fails_objects` 与 `adv_pure_reorder_gets_reading_order_bin` 两个对抗项也已修复。
+方案 A 新增关闭的 `H1` 假 PASS 盲区（均由 `tests/test_verifier_v2_plan_a.py` 16 项红灯测试先行复现后修绿）：
+1. **同行上下标角色翻转**（`x²`→`x₂` 且阅读顺序不变）：此前 `ai_read`/`visual` 给 `H1/B11`，现全部 profile 判 `H4/B43` 且 `formula.status="fail"`。
+2. **页码正则吞孤立正文行**：旧正则 `[\divxlcdm...]` + `IGNORECASE` 会把 `x`、`Civil`、`mix`、`2024` 当页码，原 PDF 滤掉后重建整行丢失仍给 `H1`。现只认严格数字/`Page N`/大写规范罗马数字（≤CCCXCIX），非 9% 区还需位于上下 22% 页边带且远离正文块并使用更严的小整数形式。
+3. **显式传入不存在的 `tex_path`/`md_path`/`ref_tex_path` 仍 H1**：前两者现记 `artifacts.missing_paths` 并触发新增 `B49/H4`；`ref_formula` 未执行进 `not_run` 时禁止 `B10/B11`，给 `B23/H2`。批量 `--md-dir`/`--tex-dir` 缺文件时不再静默省略该文件，避免虚增 Final Yield。
+4. **词间空格消失与 `²` NFKC 折叠**：`hello world`→`helloworld` 通过词边界三态（空格/紧贴/模糊不判）比对识别并归 `B41`（`word_space_boundary`），换行重排不受影响；`²`/`₂` 等上下标数字退出 NFKC 折叠（修复 `adv_unicode_superscript_not_plain_digit`）。
+5. **图片换位与超链接改址**：图片配对后增加“不同图片相对阅读顺序不变量”（对同组相同图片去重防误伤，容忍跨页/横竖重排），左右互换图位置触发 `B45`；超链接增加 URI 多重集非丢失，改 URL 触发 `B45`。
+6. **对象提取异常 fail-closed 与脚本角色多重集平衡**：`inventory_pdf` 不再静默 `pass`，任何页面对象提取异常记入 `extraction_errors` 并判 `objects.passed=False`；`spatial.passed` 同时要求 `role_counter_equal`（仅正文匹配时硬卡该多重集，避免普通丢字抢 B43 归因）。
 
-仍作为账本 XFAIL 跟踪的已知缺陷（第二批去特化/通用化范围）：
+附带工程与归因修复：`repair.py` 规范化正则只在 `$...$`/`$$...$$`/`\[...\]`/`\(...\)` 数学片段内执行，绝不修改行内代码或普通正文；纯 PDF 对比不再创建临时 `work_dir`（清除了系统 Temp 中历史累积的 1448 个空泄漏目录）；PDF 正文/对象同时失败时 `B44` 优先级从 11 动态降为 24，不再掩盖 `B40` 正文错字主因；`inline_sup_end_to_sub` 主 bin 由 `B42` 正确归为 `B43`。
+
+P0 已修复的 11 项账本 XFAIL 保持全 PASS，无退化。仍作为账本 XFAIL / 已知限制跟踪的剩余项（第二批去特化/通用化范围）：
 - 蜕变误杀 3 项：`disable_ligatures`（`ffi` 连字字形 vs `f`+`f`+`i` 字符粒度）、`textwidth_narrower_prose`（行尾断词连字符 `-` 增删）、`swap_cm_to_lmodern`（LM 数学字体下 `∑` 阅读顺序差异）。
-- 核心漏检 1 项：`cjk_simhei_bold_to_simsun`（`SimHei`/黑体尚未映射为 `bold`，去掉 `\textbf` 仍得 100 分）。
-- 细微探测归因：`inline_sup_end_to_sub` 被检出但主 bin 为 `B42` 而非 `B43`（`ai_read` 下脚本空间不硬门禁，上标变下标改变了 token 顺序）。
-- AST 解析性质：`array` 列说明 `{ccc}` 混入单元格（0/4）、嵌套矩阵解析（0/3）、`\(...\)` 抽取（1/3）、`\text{}` 空格（0/1）、`\frac{a}{b}` vs `\frac{b}{a}` 相似度 1.0（2/5）。
+- 核心漏检 1 项：`cjk_simhei_bold_to_simsun`（`SimHei`/黑体尚未映射为 `bold`，去掉 `\textbf` 仍得 100 分；同类名字正则问题还包括 `TimesNewRomanPS-BoldMT` 与 `CMBXTI10` 粗斜体识别）。
+- AST 解析性质：`array` 列说明 `{ccc}` 混入单元格（0/4）、嵌套矩阵解析（0/3）、`\(...\)` 抽取与 verbatim 屏蔽（1/3）、`\text{}` 空格（0/1）、`\frac{a}{b}` vs `\frac{b}{a}` 标签多重集相似度 1.0（2/5），以及公式序号硬配对、双解析失败同式也得 0 相似度等比较器逻辑缺陷。
+- 第二轮复查确认但留待后续批次的项：双栏阅读顺序跨栏交错（无分栏切分）、隔离编译不复制源目录外部图片/`\input`/本地宏包且引擎自动推断不含 `lualatex`、MD 行内代码与货币 `$` 解析、`\\%` 注释反斜杠奇偶、KaTeX 静态黑名单而非真实渲染、`formula` 源码相似度中 Dice 占 65% 权重。
 
 ## 7. 下一步路线（验证器继续做大做强）
 

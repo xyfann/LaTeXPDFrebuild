@@ -425,16 +425,23 @@ def audit_artifacts(
     md_audit = None
     tex_text = None
     md_text = None
-    if tex_path is not None and Path(tex_path).exists():
-        tex_text = Path(tex_path).read_text(encoding="utf-8", errors="replace")
-        tex_audit = audit_tex(tex_text)
-        tex_audit["path"] = str(tex_path)
-    if md_path is not None and Path(md_path).exists():
-        md_text = Path(md_path).read_text(encoding="utf-8", errors="replace")
-        md_audit = audit_markdown(md_text)
-        md_audit["path"] = str(md_path)
+    missing_paths: list[str] = []
+    if tex_path is not None:
+        if Path(tex_path).is_file():
+            tex_text = Path(tex_path).read_text(encoding="utf-8", errors="replace")
+            tex_audit = audit_tex(tex_text)
+            tex_audit["path"] = str(tex_path)
+        else:
+            missing_paths.append(str(tex_path))
+    if md_path is not None:
+        if Path(md_path).is_file():
+            md_text = Path(md_path).read_text(encoding="utf-8", errors="replace")
+            md_audit = audit_markdown(md_text)
+            md_audit["path"] = str(md_path)
+        else:
+            missing_paths.append(str(md_path))
 
-    provided = tex_audit is not None or md_audit is not None
+    provided = tex_audit is not None or md_audit is not None or bool(missing_paths)
     tokens: dict[str, Any] = {}
     if md_audit is not None:
         tokens["md"] = {"chars": md_audit["chars"], "approx_tokens": md_audit["approx_tokens"]}
@@ -456,7 +463,8 @@ def audit_artifacts(
         passed = passed and md_audit["passed"]
     return {
         "provided": provided,
-        "passed": passed,
+        "passed": passed and not missing_paths,
+        "missing_paths": missing_paths,
         "tex": tex_audit,
         "md": md_audit,
         "tokens": tokens,

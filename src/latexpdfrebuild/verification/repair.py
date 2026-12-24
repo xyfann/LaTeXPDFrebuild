@@ -29,18 +29,41 @@ _MD_RULES: list[tuple[str, str, str]] = [
 import re
 
 
+# Code spans (fenced ``` / ~~~ or inline backticks) — NEVER touch these.
+_CODE_SPAN_RE = re.compile(r"(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)")
+# Math spans ($$...$$, $...$, \[...\], \(...\)) — the ONLY regions repaired.
+_MATH_SPAN_RE = re.compile(
+    r"(?<!\\)(\$\$)([\s\S]*?)(?<!\\)\$\$"
+    r"|(?<!\\)(\$)(?!\$)([^$\n]+?)(?<!\\)\$"
+    r"|\\\[([\s\S]*?)\\\]"
+    r"|\\\(([\s\S]*?)\\\)"
+)
+
+
 def normalize_md_math_text(md_text: str) -> tuple[str, dict[str, int]]:
-    """Apply conservative normalisation outside fenced code blocks."""
-    parts = re.split(r"(^```.*?^```\s*$)", md_text, flags=re.MULTILINE | re.DOTALL)
+    """Apply conservative normalisation ONLY inside math spans.
+
+    Code blocks, inline code spans and plain prose are left byte-identical so
+    automatic repair can never alter documentation or non-math content.
+    """
     counts = {name: 0 for name, _, _ in _MD_RULES}
-    for i in range(0, len(parts), 2):
-        chunk = parts[i]
-        for name, pat, repl in _MD_RULES:
-            chunk, n = re.subn(pat, lambda _m, r=repl: r, chunk)
-            counts[name] += n
-        parts[i] = chunk
+    out: list[str] = []
+    for chunk in _CODE_SPAN_RE.split(md_text):
+        if chunk.startswith(("```", "~~~", "`")):
+            out.append(chunk)
+            continue
+        pos = 0
+        for m in _MATH_SPAN_RE.finditer(chunk):
+            out.append(chunk[pos:m.start()])
+            seg = m.group(0)
+            for name, pat, repl in _MD_RULES:
+                seg, n = re.subn(pat, lambda _m, r=repl: r, seg)
+                counts[name] += n
+            out.append(seg)
+            pos = m.end()
+        out.append(chunk[pos:])
     total = sum(counts.values())
-    return "".join(parts), ({k: v for k, v in counts.items() if v} if total else {})
+    return "".join(out), ({k: v for k, v in counts.items() if v} if total else {})
 
 
 def repair_markdown_file(md_path: str | Path, out_dir: str | Path) -> dict[str, Any]:

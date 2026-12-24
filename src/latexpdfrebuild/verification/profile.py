@@ -116,8 +116,10 @@ def inventory_pdf(pdf_path: str) -> dict[str, Any]:
         },
         "drawings": {"total": 0, "curved": 0, "filled": 0, "straight": 0, "area_pt2": 0.0},
         "links": 0,
+        "link_uris": [],
         "annots": 0,
         "page_sizes": [],
+        "extraction_errors": [],
     }
     try:
         with fitz.open(str(pdf_path)) as doc:
@@ -130,8 +132,11 @@ def inventory_pdf(pdf_path: str) -> dict[str, Any]:
                 inv["page_sizes"].append([round(page.rect.width, 2), round(page.rect.height, 2)])
                 try:
                     infos = page.get_image_info(xrefs=True)
-                except Exception:
+                except Exception as exc:
                     infos = []
+                    inv["extraction_errors"].append({
+                        "page": page.number + 1, "kind": "images", "error": f"{type(exc).__name__}: {exc}"[:200],
+                    })
                 for inf in infos:
                     try:
                         xref = int(inf.get("xref") or 0)
@@ -166,7 +171,10 @@ def inventory_pdf(pdf_path: str) -> dict[str, Any]:
                                 "width": sig["width"], "height": sig["height"],
                             })
                         inv["images"]["items"].append(item)
-                    except Exception:
+                    except Exception as exc:
+                        inv["extraction_errors"].append({
+                            "page": page.number + 1, "kind": "image_item", "error": f"{type(exc).__name__}: {exc}"[:200],
+                        })
                         continue
                 try:
                     for d in page.get_drawings():
@@ -181,22 +189,33 @@ def inventory_pdf(pdf_path: str) -> dict[str, Any]:
                         rect = d.get("rect")
                         if rect is not None:
                             inv["drawings"]["area_pt2"] += float(rect.width * rect.height)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    inv["extraction_errors"].append({
+                        "page": page.number + 1, "kind": "drawings", "error": f"{type(exc).__name__}: {exc}"[:200],
+                    })
                 try:
-                    inv["links"] += len(page.get_links())
-                except Exception:
-                    pass
+                    page_links = page.get_links() or []
+                    inv["links"] += len(page_links)
+                    for lk in page_links:
+                        if lk.get("uri"):
+                            inv["link_uris"].append(str(lk["uri"]))
+                except Exception as exc:
+                    inv["extraction_errors"].append({
+                        "page": page.number + 1, "kind": "links", "error": f"{type(exc).__name__}: {exc}"[:200],
+                    })
                 try:
                     inv["annots"] += sum(1 for _ in (page.annots() or []))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    inv["extraction_errors"].append({
+                        "page": page.number + 1, "kind": "annots", "error": f"{type(exc).__name__}: {exc}"[:200],
+                    })
             inv["images"]["unique"] = len(seen_xrefs)
             inv["images"]["digests"] = sorted(digests)
             inv["images"]["area_pt2"] = round(inv["images"]["area_pt2"], 2)
             inv["drawings"]["area_pt2"] = round(inv["drawings"]["area_pt2"], 2)
     except Exception as exc:
         inv["error"] = f"{type(exc).__name__}: {exc}"
+        inv["extraction_errors"].append({"page": None, "kind": "document", "error": inv["error"]})
     return inv
 
 
@@ -228,12 +247,14 @@ def _match_images(
     used_o: set[int] = set()
     used_r: set[int] = set()
     pairs: list[dict[str, Any]] = []
+    idx_pairs: list[tuple[int, int]] = []
     size_mismatches: list[dict[str, Any]] = []
     for cost, i, j in candidates:
         if i in used_o or j in used_r:
             continue
         used_o.add(i)
         used_r.add(j)
+        idx_pairs.append((i, j))
         o, r = o_items[i], r_items[j]
         area_o, area_r = float(o.get("area_pt2", 0.0)), float(r.get("area_pt2", 0.0))
         ratio = (area_r / area_o) if area_o > 0 else None
@@ -254,10 +275,24 @@ def _match_images(
     return {
         "matched": len(pairs),
         "pairs": pairs,
+        "idx_pairs": idx_pairs,
         "missing": missing,
         "extra": extra,
         "size_mismatches": size_mismatches,
     }
+
+
+def _img_reading_key(it: dict[str, Any]) -> tuple[int, int, float]:
+    """Reading-order key for an image placement (page, vertical band, x0).
+
+    Bands group images on the same visual row (height-normalised) so reflow
+    that turns side-by-side into stacked (or vice versa) keeps their relative
+    order, while swapping left/right or top/bottom order inverts it.
+    """
+    b = it.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+    h = max(8.0, float(b[3]) - float(b[1]))
+    band = int(float(b[1]) // max(10.0, 0.5 * h))
+    return (int(it.get("page") or 1), band, round(float(b[0]), 1))
 
 
 def _no_loss(original: int, rebuilt: int) -> bool:
@@ -311,15 +346,39 @@ def compare_inventory(original: dict[str, Any], rebuilt: dict[str, Any]) -> dict
     filled_passed = _no_loss(int(od.get("filled", 0)), int(rd.get("filled", 0)))
     straight_passed = _no_loss(int(od.get("straight", 0)), int(rd.get("straight", 0)))
 
+    # Fail closed if object extraction itself failed on either PDF.
+    extraction_error_items = list(original.get("extraction_errors") or []) + list(rebuilt.get("extraction_errors") or [])
+    inventory_error = bool(extraction_error_items or original.get("error") or rebuilt.get("error"))
+
+    # Relative order of distinct images must survive reflow (LaTeX floats of the
+    # same class never reorder relative to each other). Swapping two figures or
+    # moving a figure to the wrong side of another changes the image sequence.
+    image_order_ok = True
+    if per_object and match_info is not None and len(match_info["pairs"]) == len(o_items) == len(r_items) and o_items:
+        idx_pairs = match_info.get("idx_pairs", [])
+        o_sorted = sorted(idx_pairs, key=lambda ij: _img_reading_key(o_items[ij[0]]))
+        r_sorted = sorted(idx_pairs, key=lambda ij: _img_reading_key(r_items[ij[1]]))
+        seq_o = [o_items[i].get("digest") or f"__oid_{i}" for i, _ in o_sorted]
+        seq_r = [o_items[i].get("digest") or f"__oid_{i}" for i, _ in r_sorted]
+        image_order_ok = seq_o == seq_r
+
     links_o, links_r = int(original.get("links", 0)), int(rebuilt.get("links", 0))
     annots_o, annots_r = int(original.get("annots", 0)), int(rebuilt.get("annots", 0))
-    links_passed = _no_loss(links_o, links_r)
+    link_url_missing: list[str] = []
+    if isinstance(original.get("link_uris"), list) and isinstance(rebuilt.get("link_uris"), list):
+        co, cr = Counter(original["link_uris"]), Counter(rebuilt["link_uris"])
+        for uri, cnt in co.items():
+            if cr.get(uri, 0) < cnt:
+                link_url_missing.extend([uri] * (cnt - cr.get(uri, 0)))
+    links_passed = _no_loss(links_o, links_r) and not link_url_missing
     annots_passed = _no_loss(annots_o, annots_r)
+    images_passed = images_passed and image_order_ok
 
     objects_passed = (
         images_passed and drawings_passed and curved_passed
         and filled_passed and straight_passed
         and links_passed and annots_passed
+        and not inventory_error
     )
 
     def ratio_score(a: float, b: float) -> float:
@@ -337,6 +396,7 @@ def compare_inventory(original: dict[str, Any], rebuilt: dict[str, Any]) -> dict
         "drawings_straight": straight_passed,
         "links": links_passed,
         "annots": annots_passed,
+        "inventory_extraction_ok": not inventory_error,
     }
     object_scores = {
         "images": images_ratio,
@@ -354,6 +414,7 @@ def compare_inventory(original: dict[str, Any], rebuilt: dict[str, Any]) -> dict
         "original": {"placements": img_o, "unique": oi.get("unique", 0), "area_pt2": area_o},
         "rebuilt": {"placements": img_r, "unique": ri.get("unique", 0), "area_pt2": area_r},
         "area_ratio": round(area_r / area_o, 4) if area_o else None,
+        "order_ok": image_order_ok,
         "digests_original": oi.get("digests", []),
         "digests_rebuilt": ri.get("digests", []),
     }
@@ -402,7 +463,9 @@ def compare_inventory(original: dict[str, Any], rebuilt: dict[str, Any]) -> dict
             "original": links_o,
             "rebuilt": links_r,
             "lost": max(0, links_o - links_r),
+            "url_missing": link_url_missing[:20],
         },
+        "extraction_errors": extraction_error_items[:20],
         "annots": {
             "passed": annots_passed,
             "original": annots_o,

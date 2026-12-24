@@ -207,6 +207,8 @@ def compare_streams(
     spatial_mismatch_tokens = 0
     style_by_field: dict[str, int] = {f: 0 for f in _STYLE_FIELDS}
     style_mismatch_tokens = 0
+    space_mismatch_count = 0
+    space_mismatches: list[dict[str, Any]] = []
     matched = 0
     first_divergence: dict[str, Any] | None = None
     bold_tp = bold_orig = bold_reb = 0
@@ -241,6 +243,16 @@ def compare_streams(
                 track_preservation(a, b)
                 matched += 1
                 equal_pairs.append((i, j))
+                sa, sb = getattr(a, "space_state", -1), getattr(b, "space_state", -1)
+                if sa in (0, 1) and sb in (0, 1) and sa != sb:
+                    space_mismatch_count += 1
+                    if len(space_mismatches) < max_examples:
+                        space_mismatches.append({
+                            "index": i, "page": a.page, "rebuilt_page": b.page,
+                            "original_space": "space" if sa == 1 else "joined",
+                            "rebuilt_space": "space" if sb == 1 else "joined",
+                            "original": _tok_dict(a), "rebuilt": _tok_dict(b),
+                        })
                 fields = _style_diff(a, b)
                 if fields:
                     style_mismatch_tokens += 1
@@ -345,7 +357,10 @@ def compare_streams(
 
     total_orig = len(original)
     total_reb = len(rebuilt)
-    content_passed = missing_count == 0 and extra_count == 0 and substitution_count == 0
+    content_passed = (
+        missing_count == 0 and extra_count == 0
+        and substitution_count == 0 and space_mismatch_count == 0
+    )
     style_passed = content_passed and style_mismatch_tokens == 0
 
     # Script spatial comparison: compare continuous baseline offsets (em) on
@@ -373,9 +388,12 @@ def compare_streams(
                 checked_pairs.append((i, j))
 
     script_pair_mismatches = 0
+    role_mismatch_count = 0
     spatial_dy_diffs: list[float] = []
     for pair_i, (i, j) in enumerate(checked_pairs):
         a, b = original[i], rebuilt[j]
+        if a.spatial_role != b.spatial_role:
+            role_mismatch_count += 1
         diff = abs(float(a.spatial_dy) - float(b.spatial_dy))
         spatial_dy_diffs.append(diff)
         if diff > 0.22:
@@ -400,7 +418,11 @@ def compare_streams(
     reb_rc: Counter = Counter((t.text, t.spatial_role) for t in rebuilt if t.tier in ("script", "scriptscript"))
     role_counter_equal = orig_rc == reb_rc
     role_counter_diff = sum((orig_rc - reb_rc).values()) + sum((reb_rc - orig_rc).values())
-    spatial_passed = script_pair_mismatches == 0
+    spatial_passed = (
+        script_pair_mismatches == 0
+        and role_counter_equal
+        and role_mismatch_count == 0
+    )
     matched_ratio = (matched / max(total_orig, total_reb)) if max(total_orig, total_reb) else 1.0
 
     return {
@@ -413,6 +435,8 @@ def compare_streams(
             "missing_count": missing_count,
             "extra_count": extra_count,
             "substitution_count": substitution_count,
+            "space_mismatch_count": space_mismatch_count,
+            "space_mismatches": space_mismatches,
             "same_multiset": same_multiset,
             "alignment_autojunk": autojunk,
             "missing": missing,
@@ -433,6 +457,7 @@ def compare_streams(
         "spatial": {
             "passed": spatial_passed,
             "mismatch_count": script_pair_mismatches,
+            "role_mismatch_count": role_mismatch_count,
             "script_tokens_compared": len(checked_pairs),
             "max_dy_diff_em": round(max(spatial_dy_diffs), 4) if spatial_dy_diffs else 0.0,
             "role_counter_equal": role_counter_equal,

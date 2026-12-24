@@ -43,6 +43,7 @@ SOFT_BIN_DEFS: dict[str, dict[str, Any]] = {
     "B45": {"name": "OBJECT_LOSS", "title": "图片/矢量/规则/链接丢失", "hard_bin": "H4", "priority": 15, "retestable": True, "action": "检查未建模图形对象并用嵌入/矢量化兜底", "description": "图片、曲线/填充矢量、规则或链接丢失或内容被替换"},
     "B46": {"name": "TEX_COMPILE_FAIL", "title": "TEX 编译失败或超时", "hard_bin": "H4", "priority": 30, "retestable": True, "action": "查看 compile log，换引擎重试一次或修复源码", "description": ".tex 编译返回非零、超时或未生成 PDF"},
     "B47": {"name": "STYLE_LOSS", "title": "粗体/斜体/样式类别丢失", "hard_bin": "H4", "priority": 35, "retestable": True, "action": "修复样式类别映射或模板声明后重测", "description": "粗体、斜体、字族类或小型大写差异超出 profile 容差"},
+    "B49": {"name": "ARTIFACT_FILE_MISSING", "title": "请求审计的 TeX/MD 文件不存在", "hard_bin": "H4", "priority": 27, "retestable": False, "action": "核对传入的 .tex/.md 路径是否正确并确认文件已生成后重跑", "description": "用户显式指定了 tex_path 或 md_path（或批量目录模式给出目录），但对应文件不存在；禁止静默跳过给 H1"},
     "B48": {"name": "OUTPUT_PDF_UNREADABLE", "title": "重建 PDF 不可读/缺失", "hard_bin": "H4", "priority": 28, "retestable": True, "action": "重新生成或编译重建 PDF", "description": "目标重建 PDF 不存在、损坏、加密或无页面"},
     "B89": {"name": "GATE_OTHER_FAIL", "title": "其他未细分门禁失败", "hard_bin": "H4", "priority": 80, "retestable": True, "action": "查看 dimensions 与 not_run 项定位未覆盖门禁", "description": "兜底软 bin：硬门禁未通过但未命中上述细分项"},
     "B90": {"name": "INPUT_OUT_OF_SCOPE", "title": "输入不在支持范围", "hard_bin": "H5", "priority": 2, "retestable": False, "action": "确认输入为 TeX 生成的非加密 PDF", "description": "原始输入非 TeX 引擎生成（按元数据或显式检查）或路径不存在"},
@@ -57,6 +58,7 @@ assert len(SOFT_BIN_DEFS) == len(set(SOFT_BIN_DEFS))
 DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
     "ai_read": {
         "spatial_script_hard_gate": False,
+        "spatial_role_hard_gate": True,
         "allow_minor_style_degrade": True,
         "minor_style_max_ratio": 0.005,
         "layout_noise_max_per_1000_tokens": 120.0,
@@ -67,6 +69,7 @@ DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
     },
     "visual": {
         "spatial_script_hard_gate": False,
+        "spatial_role_hard_gate": True,
         "allow_minor_style_degrade": True,
         "minor_style_max_ratio": 0.01,
         "layout_noise_max_per_1000_tokens": None,
@@ -77,6 +80,7 @@ DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
     },
     "facsimile": {
         "spatial_script_hard_gate": True,
+        "spatial_role_hard_gate": True,
         "allow_minor_style_degrade": False,
         "minor_style_max_ratio": 0.0,
         "layout_noise_max_per_1000_tokens": None,
@@ -219,10 +223,24 @@ def evaluate_bins(
 
             content = report.get("content") or {}
             spatial = report.get("spatial") or {}
+            objects = report.get("objects") or {}
             ref_formula = facts.get("ref_formula")
 
+            missing_paths = list((report.get("artifacts") or {}).get("missing_paths") or [])
+            if missing_paths:
+                add("B49", {"missing_paths": missing_paths[:10]})
+
             if content.get("status") != "not_run" and not content.get("passed"):
-                if content.get("same_multiset"):
+                if (
+                    content.get("space_mismatch_count", 0)
+                    and not (content.get("missing_count") or content.get("extra_count") or content.get("substitution_count"))
+                ):
+                    add("B41", {
+                        "reason": "word_space_boundary",
+                        "space_mismatches": content.get("space_mismatch_count"),
+                        "examples": (content.get("space_mismatches") or [])[:3],
+                    })
+                elif content.get("same_multiset"):
                     # Same character multiset but different order: reading-order defect,
                     # even when SequenceMatcher decomposes the reorder into del+ins.
                     add("B42", {
@@ -238,8 +256,26 @@ def evaluate_bins(
                 else:
                     add("B42", {"substitutions": content.get("substitution_count"), "same_multiset": content.get("same_multiset")})
 
-            if spatial.get("status") != "not_run" and cfg.get("spatial_script_hard_gate", False) and not spatial.get("passed"):
-                add("B43", {"mismatch_count": spatial.get("mismatch_count"), "examples": spatial.get("examples", [])[:3]})
+            role_gate_bad = (
+                int(spatial.get("role_mismatch_count") or 0) > 0
+                or (content.get("passed") and not spatial.get("role_counter_equal", True))
+            )
+            if spatial.get("status") != "not_run" and not spatial.get("passed") and (
+                cfg.get("spatial_script_hard_gate", False)
+                or (cfg.get("spatial_role_hard_gate", True) and role_gate_bad)
+            ):
+                add("B43", {
+                    "mismatch_count": spatial.get("mismatch_count"),
+                    "role_mismatch_count": spatial.get("role_mismatch_count", 0),
+                    "role_counter_equal": spatial.get("role_counter_equal", True),
+                    "examples": spatial.get("examples", [])[:3],
+                })
+                # Object-loss defects (e.g. removed fraction bars) take bin
+                # precedence over secondary script-offset side effects.
+                if objects.get("status") != "not_run" and not objects.get("passed") and not cfg.get("spatial_script_hard_gate", False):
+                    for h in hits:
+                        if h["code"] == "B43":
+                            h["priority"] = 16
 
             if ref_formula is not None:
                 exact_ok = (
@@ -257,10 +293,18 @@ def evaluate_bins(
                         "rebuilt_formulas": ref_formula.get("rebuilt_formulas"),
                         "exact_formula_count": ref_formula.get("exact_formula_count"),
                         "mean_ast_similarity": ref_formula.get("mean_ast_similarity"),
-                        "source_style_diff": bool(ref_formula.get("source_style_diff")),
+                        "source_style_diff": ref_formula.get("status") == "source_style_diff",
                     })
+                    # When rendered text/objects also failed, a source-level AST
+                    # difference is secondary evidence: do not let it hide the
+                    # actual prose/object defect behind B44 (priority 11).
+                    obj_rep = report.get("objects") or {}
+                    if not content.get("passed") or (obj_rep.get("status") != "not_run" and not obj_rep.get("passed")):
+                        for h in hits:
+                            if h["code"] == "B44":
+                                h["priority"] = 24
+                                h["evidence"]["priority_demoted_below_pdf_defect"] = True
 
-            objects = report.get("objects") or {}
             if objects.get("status") != "not_run" and not objects.get("passed"):
                 add("B45", {"images": objects.get("images", {}).get("passed"), "drawings": objects.get("drawings", {}).get("passed"), "rules": objects.get("rules", {}).get("passed")})
 
@@ -319,13 +363,15 @@ def evaluate_bins(
         ))
 
         hard_gate_ok = report.get("summary", {}).get("hard_gates_passed") is True
-        if not hits and hard_gate_ok:
+        # An unexecuted requested check (e.g. ref_formula not_run) can never be
+        # silently promoted to B10/B11 prime/standard pass.
+        if not hits and hard_gate_ok and not not_run:
             score = report.get("scores", {}).get("composite") or 0.0
             if score >= float(cfg["prime_score_min"]):
                 add("B10", {"composite_score": score, "prime_threshold": cfg["prime_score_min"]})
             else:
                 add("B11", {"composite_score": score})
-        elif not hits and not hard_gate_ok:
+        elif not hits:
             if not_run:
                 add("B23", {"not_run": not_run, "dimensions": dimensions})
             else:

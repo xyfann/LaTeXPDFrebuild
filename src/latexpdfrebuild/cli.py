@@ -189,9 +189,12 @@ def _load_batch_items(args: argparse.Namespace) -> list[dict[str, Any]]:
         for pdf in sorted(src.glob("*.pdf")):
             rebuilt = reb_dir / pdf.name
             item: dict[str, Any] = {"original": str(pdf), "rebuilt": str(rebuilt) if rebuilt.exists() else None}
-            if tex_dir is not None and (tex_dir / f"{pdf.stem}.tex").exists():
+            # If --tex-dir / --md-dir was explicitly requested, always pass the
+            # expected path (even when missing) so the verifier fails closed
+            # with B49 instead of silently skipping artifact verification.
+            if tex_dir is not None:
                 item["tex"] = str(tex_dir / f"{pdf.stem}.tex")
-            if md_dir is not None and (md_dir / f"{pdf.stem}.md").exists():
+            if md_dir is not None:
                 item["md"] = str(md_dir / f"{pdf.stem}.md")
             items.append(item)
         return items

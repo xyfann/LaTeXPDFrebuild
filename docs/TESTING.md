@@ -69,6 +69,8 @@ py -3.14 -m unittest discover -s tests
 
 另有 `tests/test_verifier_v2_p0.py` 专门覆盖 P0 回归：丢 1/4 图、同尺寸换图、重缩放容忍、矢量丢失容忍拆分的边界、链接丢失、大低熵流单/双修改精确定位、两遍编译与 `-no-shell-escape`、失败重编不复用旧 PDF。
 
+以及 `tests/test_verifier_v2_plan_a.py`（16 项，覆盖第二轮复查实证的安全盲区）：默认 profile 同行上下标翻转、孤立 `x`/`Civil`/`2024` 丢行不误滤、显式缺失 `tex/md/ref_tex` 路径与批量 `--md-dir` 缺文件不冒 H1、去空格 `hello world`→`helloworld` 与 `²` 折叠、图片换位、超链接改址、提取异常 fail-closed、修复仅限数学段（不动行内代码/正文/`~~~` 围栏）、B44 不掩盖 B40、纯 PDF 检查不泄漏临时目录。
+
 `tests/test_verifier_corpus.py` 包含 8 项测试：
 - 4 项语料自测（含防 anchor rot 的非恒等变换检查）；
 - 1 项严格性质测试（8 条当前必须 100% 成立的流/AST 性质，如 `stream_pass_iff_sequence_equal`、字体别名不变量、AST 合法文法可解析率、等价变换规范化一致等）；
@@ -111,17 +113,18 @@ P0 修复了 5 项核心安全问题（另附分页页码/右边距度量与换�
 | 蜕变不变量 | 3/11 (27.3%) | **8/11 (72.7%)** | 分页页码在正文外边缘也能识别过滤、右边距改全文档逐行右端点中位数、宏/定界符源码差异不再误杀 |
 | 核心故障 kill 率 | 12/17 (70.6%) | **16/17 (94.1%)** | 图片 dHash+RGB 逐对象匹配、矢量/rule/链接近零丢失；只剩 CJK SimHei 未识别为粗体 1 例 |
 | 核心故障软 bin 精确率 | 47.1% | **94.1%** | 换序 `same_multiset` 优先判 B42、`B45` 优先级提到 15 |
-| 细微语义探测 kill 数 | 2/3 | **3/3** | 超链接丢失等细微变异均不再漏检（`inline_sup_end_to_sub` 被检出但主 bin 为 B42 而非 B43，软 bin 精确率 2/3） |
+| 细微语义探测 kill 数 | 2/3 | **3/3**（方案 A 后软 bin 精确率也由 2/3 升至 **3/3**） | 超链接丢失等细微变异均不再漏检；方案 A 角色门禁使 `inline_sup_end_to_sub` 主 bin 归为 B43 |
 | 均匀低熵大流单字定位 | 0/40 | **40/40** | 移除 `autojunk`，改用公共前后缀 + 锚点分块对齐 |
-| 对抗项通过数 | 0/8 符合理想预期（8/8 复现缺陷） | **2/8 符合理想预期**（其余 6 项复现第二批已知缺陷） | 丢半数图片、纯换序判 B42 已修复 |
+| 对抗项通过数 | 0/8 符合理想预期（8/8 复现缺陷） | **3/8 符合理想预期**（方案 A 后；其余 5 项为第二批已知缺陷） | 丢半数图片、纯换序判 B42、`²` NFKC 折叠已修复 |
 
-P0 后共有 **11 个原 XFAIL 案例转为 PASS**、**0 个案例回归**，账本已重新生成并收紧（`stream_large_single_edit_exact` 的 `min_passed` 从 0 收紧到 40，11 个案例 `met_expected` 锁为 true）。
+P0 后共有 **11 个原 XFAIL 案例转为 PASS**、**0 个案例回归**；方案 A 修复第二轮新实证的 6 类 H1 假 PASS 后再次全量验证：**全量与 smoke 账本回归均为 0**，全量 `unittest discover` 共 **95 项全部通过**，账本已更新并锁紧（`inline_sup_end_to_sub` 快照更新为 B43，`adv_unicode_superscript_not_plain_digit` 锁定为 true）。
 
-仍保留的已知 XFAIL（第二批去特化/通用化计划）：
+仍保留的已知 XFAIL / 已知限制（第二批去特化/通用化计划）：
 
 - 蜕变误杀 3 项：连字字形与独立字母粒度差异（`disable_ligatures`）、行尾断词连字符增删（`textwidth_narrower_prose`）、LM 字体下求和号阅读顺序差异（`swap_cm_to_lmodern`）。
-- 核心漏检 1 项：`cjk_simhei_bold_to_simsun`（SimHei/黑体未识别为 `bold`）。
-- AST 解析器 7 项性质未全过（`array` 列说明、嵌套矩阵、`\(...\)` 抽取、`\text` 空格、相似度位置敏感性等）。
-- 对抗项其余 6 项：Unicode 连字/上下标数字 NFKC 折叠、SimHei 样式、MD 代码 `$` 与货币 `$` 解析、`\\%` 注释剥离。
+- 核心漏检 1 项：`cjk_simhei_bold_to_simsun`（SimHei/黑体未识别为 `bold`；字体名正则对 `TimesNewRomanPS-BoldMT`、`CMBXTI10` 也有误判）。
+- AST 解析器 6 组性质未全过（`array` 列说明、嵌套矩阵、`\(...\)` 抽取、`\text` 空格、相似度位置敏感性等），以及序号硬配对/双解析失败零分等比较器逻辑问题。
+- 对抗项其余 5 项：Unicode 连字粒度、SimHei 样式、MD 代码 `$` 与货币 `$` 解析、`\\%` 注释剥离。
+- 其他未修项：双栏阅读顺序无列切分、隔离编译不复制源目录图片/`\input` 外部资产与 lualatex 推断缺失、KaTeX 静态黑名单未接真实渲染、矢量/链接非丢失仍允许多出对象。
 
 后续修复第二批时，目标是保持 `regression_count == 0`，让这些剩余 XFAIL 继续转为 XPASS 并再次收紧账本。

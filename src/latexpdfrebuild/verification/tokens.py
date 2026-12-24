@@ -69,6 +69,12 @@ _CANONICAL_SYMBOLS = {
     "⩾": "≥",
 }
 
+_NO_NFKC_SCRIPT_DIGITS = frozenset(
+    "¹²³"
+    + "".join(chr(0x2070 + i) for i in range(10))  # ⁰¹²³⁴⁵⁶⁷⁸⁹
+    + "".join(chr(0x2080 + i) for i in range(10))  # ₀₁₂₃₄₅₆₇₈₉
+)
+
 _MATH_HINTS = (
     "cmmi", "cmsy", "cmex", "msam", "msbm", "eufm", "eufb", "eurm", "stmary",
     "xy", "latinmodernmath", "xitsmath", "stixtwomath", "cambriamath",
@@ -112,6 +118,11 @@ def canonical_text(raw: str) -> tuple[str, str, str, str]:
                 slant = _merge_slant(slant, s)
                 family = _merge_family(family, f)
                 continue
+        if ch in _NO_NFKC_SCRIPT_DIGITS:
+            # Superscript/subscript digits carry mathematical meaning and must
+            # NOT collapse into ordinary body digits via NFKC ('²' != '2').
+            out.append(ch)
+            continue
         out.append(unicodedata.normalize("NFKC", ch))
     text = "".join(_CANONICAL_SYMBOLS.get(c, c) for c in "".join(out))
     return text, weight, slant, family
@@ -212,6 +223,11 @@ class GlyphToken:
     page_height: float = 800.0
     spatial_role: str = "base"
     spatial_dy: Optional[float] = None
+    # Word-space boundary state: 1 = clear separator (space or line start),
+    # 0 = touching/adjacent glyphs with no word space, -1 = ambiguous/unset.
+    # Ambiguous (-1) tokens are never compared on space boundaries so normal
+    # font-metric spacing jitter does not create false mismatches.
+    space_state: int = -1
 
     @property
     def bbox(self) -> list[float]:
@@ -347,15 +363,36 @@ def _line_text(row: list[GlyphToken]) -> str:
     return "".join(t.text for t in row).strip()
 
 
-_PAGE_NUMBER_RE = re.compile(
-    r"^(?:(?:page|p\.)\s*)?[\divxlcdmIVXLCDM0-9.\-–—/()\s]+$",
+# Strict page-number patterns. Bare Roman numerals are uppercase-only and
+# canonical (up to CCCXCIX) so lowercase math variables ('x', 'v') and English
+# words ('Civil', 'did') are NEVER classified as page numbers.
+_ROMAN_UPPER_PN_RE = re.compile(r"^(?:D?C{0,3})?(?:XC|XL|L?X{0,3})?(?:IX|IV|V?I{0,3})$")
+_NUMERIC_PN_RE = re.compile(
+    r"^(?:page\s*\d{1,5}|p\.\s*\d{1,5}|\d{1,4}|\(\d{1,4}\)|\d{1,3}\s*[-–—/]\s*\d{1,3})$",
     re.IGNORECASE,
 )
 
 
 def _looks_page_number(txt: str) -> bool:
     t = (txt or "").strip()
-    return bool(t) and len(t) <= 16 and bool(_PAGE_NUMBER_RE.match(t))
+    if not t or len(t) > 16:
+        return False
+    if _NUMERIC_PN_RE.match(t):
+        return True
+    return bool(2 <= len(t) <= 7 and _ROMAN_UPPER_PN_RE.match(t))
+
+
+def _looks_outer_page_number(txt: str) -> bool:
+    """Stricter page-number pattern for lines far outside the 9% page edge.
+
+    Outside the page's 9% header/footer strips, bare Roman numerals or 4-digit
+    years/numbers are easily real body content (equation results, theorem
+    counters).  Only small integers or explicit 'Page N' prefixes qualify here.
+    """
+    t = (txt or "").strip()
+    if not t or len(t) > 16:
+        return False
+    return bool(re.match(r"^(?:(?:page|p\.)\s*\d{1,5}|\d{1,3}|\(\d{1,3}\))$", t, re.IGNORECASE))
 
 
 def mark_running_elements(
@@ -410,14 +447,17 @@ def mark_running_elements(
             in_zone = avg_y >= 0.91 * h or avg_y <= 0.09 * h
             pn = _looks_page_number(txt)
             repeated = len(pages_by_text.get(txt, ())) >= 2
-            outer = False
+            # Even outside the 9% strips, marginal candidates must stay in a
+            # genuine header/footer edge band (top/bottom 22% of page) AND well
+            # outside the main text block — never mid-page body lines.
+            in_edge_band = avg_y <= 0.22 * h or avg_y >= 0.78 * h
             if body_min is not None and body_max is not None:
                 gap = max(3.0 * body, 24.0)
-                outer = (avg_y < body_min - gap) or (avg_y > body_max + gap)
-            elif pn and (page_count >= 2 or avg_y <= 0.25 * h or avg_y >= 0.75 * h):
-                # Page containing only page-number-like rows (blank/sparse page).
-                outer = True
-            if (in_zone and (repeated or pn)) or (outer and (pn or repeated)):
+                far_from_body = (avg_y < body_min - gap) or (avg_y > body_max + gap)
+            else:
+                far_from_body = page_count >= 2
+            edge_outer = in_edge_band and far_from_body and (_looks_outer_page_number(txt) or repeated)
+            if (in_zone and (repeated or pn)) or edge_outer:
                 for t in row:
                     if not t.marginal:
                         t.marginal = True
@@ -548,6 +588,20 @@ def extract_stream(pdf_path: str, *, normalise: bool = True) -> dict[str, Any]:
             by_page.setdefault(t.page, []).append(t)
     for pg in sorted(by_page):
         for row in _rows_of_page(by_page[pg], body_size):
+            # Word-boundary states within each visual line (PDF glyph gaps).
+            for idx, t in enumerate(row):
+                if idx == 0:
+                    t.space_state = 1  # line start separates words
+                    continue
+                prev = row[idx - 1]
+                gap = t.x - (prev.x + (prev.w or 0.0))
+                em = max(prev.size, t.size, 1.0)
+                if gap >= 0.20 * em:
+                    t.space_state = 1
+                elif gap <= 0.08 * em:
+                    t.space_state = 0
+                else:
+                    t.space_state = -1
             ordered.extend(row)
 
     return {

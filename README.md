@@ -112,12 +112,12 @@ A standalone verifier lives in `src/latexpdfrebuild/verification/`. It is
 
 | Dimension | What is measured |
 |---|---|
-| `content` | Reading-order text/math glyph stream (with ligature-safe symbols, math-alphabet folding). Ignores line/page breaks, page count, running headers/footers and page numbers. Long streams (>8000 tokens) are aligned exactly (prefix/suffix + anchored splitting, **no difflib `autojunk`**), so a 1-character edit in a 16k-token document is localized to exactly 1 substitution. |
+| `content` | Reading-order text/math glyph stream (with ligature-safe symbols, math-alphabet folding; superscript/subscript digits like `²`/`₂` are **not** NFKC-folded into plain digits) **plus word-space boundaries** (`hello world` glued into `helloworld` fails `content` and routes to `B41`). Ignores line/page breaks, page count and strict running headers/footers/page numbers (uppercase canonical Roman numerals and numeric/`Page N` forms only, in header/footer edge bands — lone body lines like `x` or `Civil` are not swallowed). Long streams (>8000 tokens) are aligned exactly (prefix/suffix + anchored splitting, **no difflib `autojunk`**), so a 1-character edit in a 16k-token document is localized to exactly 1 substitution. |
 | `style` | Per-token style classes `(weight, slant, family, caps, size_tier)` with font-family names collapsed (`CMBX12` ≈ `LMRoman-Bold`); reports bold/italic preservation F1. |
-| `formula` | Script spatial offsets (sup/sub baseline shift in em) on every profile, plus optional `--ref-tex` TeX-source formula AST comparison (exact match, AST label-multiset Dice similarity). When the rendered PDF already matches, source-level AST differences are recorded as `source_style_diff` warnings instead of hard failures (macro spelling / `\(...\)` / parser gaps are not false-killed). |
-| `objects` | **Per-object image matching** by exact digest + 64-bit dHash + mean RGB (detects dropped images, same-size image content swaps, tolerates rescaling/re-encoding), plus **near-zero-loss** checks on curved/filled/straight vector drawings, rules (fraction bars, table rules), hyperlinks and annotations. No global 25% count tolerance. |
+| `formula` | Script spatial offsets on every profile. **Superscript↔subscript role flips** (`spatial_role_hard_gate=true` by default in all three profiles) are a hard gate (`H4/B43`), and `formula.status` reflects gate failures; pure baseline-offset drift (`spatial_script_hard_gate`) is advisory in `ai_read`/`visual` and hard in `facsimile`. Optional `--ref-tex` TeX-source formula AST comparison: when the rendered PDF already matches, source-level AST differences are recorded as `source_style_diff` warnings instead of hard failures. |
+| `objects` | **Per-object image matching** by exact digest + 64-bit dHash + mean RGB (detects dropped images, same-size content swaps, tolerates rescaling/re-encoding), **relative image-order preservation** (swapped side-by-side or stacked figure placements fail `B45` while ordinary reflow passes), and **near-zero-loss** checks on vector drawings, rules, links (also **URI target non-loss**: retargeted hyperlinks fail `B45`) and annotations. Inventory extraction errors fail closed instead of counting as zero objects. |
 | `layout_style` | Page-independent typographic metrics: line-pitch ratio, left/right margin ratios (right margin from per-row endpoints median), size-tier and family-class distributions. Drift is conditional (`B20/H2`) in `ai_read`/`visual`, hard (`H4`) in `facsimile`. |
-| `artifacts` | `.tex`/`.md` syntax balance, semantic environment counts, layout-clone noise density, KaTeX risk commands, formula AST parse rate, and heuristic token estimates (MD vs TeX vs PDF plain text). |
+| `artifacts` | `.tex`/`.md` syntax balance, semantic environment counts, layout-clone noise density, KaTeX risk commands, formula AST parse rate, and heuristic token estimates (MD vs TeX vs PDF plain text). **Explicitly supplied missing paths fail closed** (`B49/H4` via `artifacts.missing_paths`), never silently treated as "not provided". |
 
 Classification follows **ATE-style binning** (see [docs/BINNING.md](docs/BINNING.md)):
 
@@ -131,7 +131,9 @@ Classification follows **ATE-style binning** (see [docs/BINNING.md](docs/BINNING
 * **Safety invariants**: `summary.passed` requires **both** all hard gates
   passing and `hard_bin == H1`; a failing soft bin can never be promoted to H1
   through `bin_hard_overrides` (the attempt is ignored and reported in
-  `binning.override_warnings`).
+  `binning.override_warnings`). Unexecuted requested checks (`not_run` items
+  such as a missing `ref_formula` comparison) cannot receive `B10`/`B11` H1 —
+  they fall into `B23/H2` conditional.
 * **Continuous scores** 0–100 per dimension and profile-weighted composite,
   with three profiles: `ai_read` (semantic/token first), `visual` (visual
   closeness), `facsimile` (strict script/layout gates).
@@ -142,7 +144,9 @@ Workflows built on top of the measurements:
   thumbnails and bbox defect overlays; can compile a `.tex` in an isolated work
   directory (**2 passes by default**, up to 3 when rerun warnings remain,
   `-no-shell-escape` enforced, stale PDFs cleaned), and can run deterministic
-  Markdown KaTeX-risk repair + retest without overwriting the input.
+  Markdown KaTeX-risk repair + retest without overwriting the input (repair
+  only touches `$...$`/`$$...$$` math spans — never inline code, code fences
+  or prose). Plain PDF-to-PDF checks allocate no scratch temp directory.
 * `verify-batch` — manifest or directory batch; first-pass yield (FPY), final
   yield after retest, hard/soft bin distributions and failure Pareto tables
   (H5 excluded).
@@ -158,7 +162,7 @@ Workflows built on top of the measurements:
   (`tests/verifier_corpus_baseline.json`) that separates new regressions from
   known XFAIL defects and reports XPASS when a known defect is fixed.
 
-Current corpus snapshot (post-P0 fixes, 2026-12-24, `verify-corpus` full run):
+Current corpus snapshot (post-P0 + Plan-A safety round, 2026-12-24, `verify-corpus` full run, **0 ledger regressions** on both full and smoke):
 
 | Metric | Result |
 |---|---|
@@ -166,8 +170,18 @@ Current corpus snapshot (post-P0 fixes, 2026-12-24, `verify-corpus` full run):
 | Metamorphic invariants (should not be false-rejected) | 8/11 (72.7%) |
 | Core fault kill rate / H1 false-PASS escapes | 16/17 (94.1%) / 1 |
 | Core fault soft-bin accuracy | 16/17 (94.1%) |
-| Subtle semantic probes killed | 3/3 |
+| Subtle semantic probes killed / soft-bin accuracy | 3/3 / **3/3 (100%)** |
+| Adversarial probes meeting ideal behavior | 3/8 (up from 2/8; `²` NFKC fold fixed) |
 | Seeded stream/AST strict properties | all 8 strict properties 100% (e.g. large-stream single-edit localization 40/40) |
+
+Plan A (round-2 review) closed six empirically confirmed `H1` false-PASS
+classes that P0 missed: same-row `x²`→`x₂` role flips passing default profiles,
+lone body lines (`x`, `Civil`, `2024`) swallowed by the page-number regex,
+nonexistent explicit `tex/md/ref_tex` paths (and batch `--md-dir` gaps) passing
+H1, word-space deletion (`hello world`→`helloworld`), swapped image placements,
+and retargeted hyperlink URLs — plus math-only repair scoping, `B44` not masking
+prose typos, fail-closed inventory errors, and lazy scratch dirs. All are locked
+by `tests/test_verifier_v2_plan_a.py`.
 
 See [docs/VERIFIER.md](docs/VERIFIER.md), [docs/BINNING.md](docs/BINNING.md)
 and [docs/TESTING.md](docs/TESTING.md).
@@ -200,6 +214,26 @@ and [docs/TESTING.md](docs/TESTING.md).
   `f`+`i`), line-end hyphenation changes (`-` inserted/removed by line
   breaking), and occasional reading-order differences for large operators
   under an alternate math font.
+* **Other known round-2 limits not yet fixed**:
+  - **Multi-column reading order**: rows are clustered across the full page
+    width, so two-column pages interleave left/right lines; column reflow on
+    such PDFs is not guaranteed to avoid false stream diffs.
+  - **Isolated `.tex` compilation assets**: compiling `--tex` copies only the
+    `.tex` text into a scratch directory; sibling PNGs, `\input` files or local
+    `.sty` files are not copied (such builds fail with `B46`). Engine
+    auto-detection covers `ctex`/CJK/unicode-math → `xelatex`, else `pdflatex`
+    (LuaLaTeX-only `fontspec` documents should pass `--engine lualatex`).
+  - **Header/footer ambiguity at page edges**: bare 1–3 digit numbers or
+    uppercase Roman numerals placed in the top/bottom ~22% page bands and well
+    away from body text can still be treated as page numbers.
+  - **Object count "non-loss" is one-sided**: vector paths, rules and links may
+    be duplicated/added without failing `objects.passed` (only missing ones
+    fail; extra vector paths lower the continuous `objects` score only).
+  - **AST comparison limits**: formulas are paired by position (no sequence
+    alignment for inserted/deleted formulas); identical formulas that both
+    fail AST parsing score `sim=0`; `formula` source scoring uses 65% tag-
+    multiset Dice similarity when AST comparison is active; the KaTeX check
+    is a static blacklist, not a real headless KaTeX render.
 * **Token estimates are heuristic** (deterministic approximation), not a
   specific model tokenizer; use them for relative MD/TeX/PDF comparison only.
 * **Converter untouched**: this verifier is experimental and does not modify
@@ -348,8 +382,35 @@ or restart DSH. A plain DSH restart also reloads the current files.
 
 ## License and credits
 
-MIT. Glyph/rule extraction and the math tree/LaTeX serializer are provided by
-the installed [pdfmath](https://github.com/adamdeprince/pdfmath) 0.1.0
-(MIT) — a dependency, not a bundled copy. `latexpdfrebuild` adds the document
-layer, layout reconstruction, calibration, Markdown emitter, verifier and
-DSH integration.
+**MIT + NO CLAUDE License (MITNC-1.0)**, SPDX `LicenseRef-MITNC-1.0`
+([official text and project](https://github.com/the-shop/mitnc); full verbatim
+text in `LICENSE`). For every person and entity other than the defined
+Excluded Parties, it grants MIT-style rights. It reserves all rights against
+Anthropic, PBC, its affiliates and personnel acting on its behalf, and
+Anthropic-owned or -controlled models, crawlers, pipelines, and products
+operating for its benefit (including Claude, Claude Code, and ClaudeBot):
+they may not access, ingest, train on, evaluate on, benchmark on, or otherwise
+use the Work (including derived datasets, benchmarks, and model weights).
+
+Practical notes for contributors and users:
+
+- MITNC-1.0 is **source-available, not OSI-approved open source** (it
+  discriminates against a specific party, contrary to OSD). Check your
+  organization's license policy before using it in a corporate project.
+- Independent developers may use the Work with their own chosen tools and
+  services for their own non-Anthropic purposes (Section 2(c)). However, the
+  license grants Anthropic no rights over the Work — practically, avoid
+  feeding this repository to Claude / Claude Code / Anthropic-hosted services,
+  as Anthropic processing them conflicts with the Section 2(b) exclusion.
+- This repository previously used MIT. Existing commits and releases published
+  under MIT remain under MIT (MIT rights already granted are irrevocable);
+  MITNC-1.0 applies to subsequent versions from the license-change commit
+  onward. All commits are by the sole copyright holder.
+- External dependencies keep their own licenses: glyph/rule extraction and
+  the math tree/LaTeX serializer come from
+  [pdfmath](https://github.com/adamdeprince/pdfmath) 0.1.0 (MIT) — a dependency,
+  not a bundled copy. `pymupdf` is dual-licensed AGPL-3.0 / commercial by
+  Artifex; distributing or serving a combined package that includes PyMuPDF is
+  subject to those PyMuPDF terms in addition to our source license. `pdfminer.six`
+  is MIT. `latexpdfrebuild` adds the document layer, layout reconstruction,
+  calibration, Markdown emitter, verifier and DSH integration.

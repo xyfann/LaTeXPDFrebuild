@@ -207,7 +207,7 @@
     },
     "adversarial": {
       "adv_ligature_vs_separate_letters": false,
-      "adv_unicode_superscript_not_plain_digit": false,
+      "adv_unicode_superscript_not_plain_digit": true,
       "adv_simhei_distinguished_from_simsun": false,
       "adv_half_images_lost_fails_objects": true,
       "adv_md_inline_code_dollar_ignored": false,
@@ -516,7 +516,7 @@
       "fault/sup_to_sub/inline_sup_end_to_sub": {
         "met_expected": true,
         "hard_bin": "H4",
-        "soft_bin": "B42"
+        "soft_bin": "B43"
       },
       "fault/script_flatten/exponent_flatten_to_base": {
         "met_expected": true,
@@ -678,7 +678,7 @@
     },
     "adversarial": {
       "adv_ligature_vs_separate_letters": false,
-      "adv_unicode_superscript_not_plain_digit": false,
+      "adv_unicode_superscript_not_plain_digit": true,
       "adv_simhei_distinguished_from_simsun": false,
       "adv_half_images_lost_fails_objects": true,
       "adv_md_inline_code_dollar_ignored": false,
@@ -687,5 +687,5 @@
       "adv_pure_reorder_gets_reading_order_bin": true
     }
   },
-  "note": "baseline_met=True cases must never regress; baseline_met=False entries are known defects tracked as XFAIL (XPASS reported when fixed). Updated after P0 safety fixes (2026-12-24)."
+  "note": "baseline_met=True cases must never regress; baseline_met=False entries are known defects tracked as XFAIL (XPASS reported when fixed)."
 }

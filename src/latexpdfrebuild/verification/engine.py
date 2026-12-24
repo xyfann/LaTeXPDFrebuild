@@ -78,13 +78,14 @@ def _not_run_comparison(reason: str):
         "status": "not_run", "passed": False, "reason": reason,
         "original_tokens": 0, "rebuilt_tokens": 0, "matched": 0,
         "missing_count": 0, "extra_count": 0, "substitution_count": 0,
+        "space_mismatch_count": 0, "space_mismatches": [],
         "same_multiset": False, "missing": [], "extra": [], "substitutions": [],
         "first_divergence": None,
     }
     style = {"status": "not_run", "passed": False, "reason": reason, "mismatch_count": 0, "by_field": {}, "examples": []}
     spatial = {
         "status": "not_run", "passed": False, "reason": reason,
-        "mismatch_count": 0, "script_tokens_compared": 0, "role_counter_equal": False, "examples": [],
+        "mismatch_count": 0, "role_mismatch_count": 0, "script_tokens_compared": 0, "role_counter_equal": False, "examples": [],
     }
     objects = {"status": "not_run", "passed": False, "reason": reason, "score": None}
     return content, style, spatial, objects, None
@@ -109,13 +110,14 @@ def _verify_once(
 ) -> dict[str, Any]:
     t0 = time.time()
     cfg = get_profile_config(profile, overrides)
+    # Lazy work-dir allocation: plain PDF-to-PDF checks need no scratch dir at
+    # all (previously leaked thousands of empty verify-v2-* dirs in Temp).
     if _out_work_dir is not None:
-        work = Path(_out_work_dir)
+        work: Optional[Path] = Path(_out_work_dir)
     elif work_dir is not None:
         work = Path(work_dir)
     else:
-        work = Path(tempfile.mkdtemp(prefix="verify-v2-"))
-    work.mkdir(parents=True, exist_ok=True)
+        work = None
 
     facts: dict[str, Any] = {}
     not_run: list[str] = []
@@ -135,7 +137,8 @@ def _verify_once(
         if tex_path is None:
             compile_info = {"compiled": False, "engine": engine, "error": "compile requested without tex_path"}
         else:
-            compile_info = compile_tex_in_workdir(tex_path, work, engine=engine)
+            compile_work = work if work is not None else Path(tempfile.mkdtemp(prefix="verify-v2-compile-"))
+            compile_info = compile_tex_in_workdir(tex_path, compile_work, engine=engine)
         if compile_info.get("compiled"):
             rebuilt_path = Path(compile_info["pdf"])
         else:
@@ -263,15 +266,35 @@ def _verify_once(
         warnings.append("source_style_diff")
 
     spatial_hard_gate = bool(cfg.get("spatial_script_hard_gate", False))
+    # Superscript/subscript role flips (sup<->sub) or unbalanced script roles
+    # are mathematical errors and are hard gates in EVERY profile by default.
+    spatial_role_hard_gate = bool(cfg.get("spatial_role_hard_gate", True))
+    role_gate_ok = (
+        spatial.get("status") != "not_run"
+        and int(spatial.get("role_mismatch_count") or 0) == 0
+        # Script multiset imbalance caused by plain missing/extra text is a
+        # content defect (B41/B40), not a spatial-role defect; only enforce
+        # role-counter balance when the text stream itself already matched.
+        and (not content.get("passed") or bool(spatial.get("role_counter_equal", True)))
+    )
+    spatial_full_hard_ok = (
+        not spatial_hard_gate
+        or (spatial.get("status") != "not_run" and bool(spatial.get("passed")))
+    )
+    spatial_role_hard_ok = (not spatial_role_hard_gate) or role_gate_ok
+    missing_artifact_paths = list(artifacts.get("missing_paths") or [])
     hard_gates_ok = (
         abort is None
         and content.get("status") != "not_run"
         and bool(content.get("passed"))
-        and (not spatial_hard_gate or (spatial.get("status") != "not_run" and bool(spatial.get("passed"))))
+        and spatial_full_hard_ok
+        and spatial_role_hard_ok
         and objects.get("status") != "not_run"
         and bool(objects.get("passed"))
         and style.get("mismatch_count", 0) == 0
         and ref_formula_ok
+        and "ref_formula" not in not_run
+        and not missing_artifact_paths
         and (compile_info is None or bool(compile_info.get("compiled")))
         and (tex_audit is None or bool(tex_audit.get("syntax_ok")))
         and (md_audit is None or bool(md_audit.get("passed")))
@@ -301,7 +324,10 @@ def _verify_once(
     }
     formula_status = (
         "not_run" if (ref_formula is None and content.get("status") == "not_run")
-        else "pass" if ((content.get("status") != "not_run" and content.get("passed")) and ref_formula_ok)
+        else "pass" if (
+            (content.get("status") != "not_run" and content.get("passed"))
+            and ref_formula_ok and spatial_full_hard_ok and spatial_role_hard_ok
+        )
         else "fail"
     )
     spatial_warning = (
@@ -309,6 +335,8 @@ def _verify_once(
         and not spatial_hard_gate
         and not spatial.get("passed")
     )
+    if spatial_warning and spatial_role_hard_ok:
+        warnings.append("spatial_script_drift")
 
     report = {
         "schema": VERIFY_V2_SCHEMA,
@@ -344,6 +372,7 @@ def _verify_once(
             "source_style_diff": ("source_style_diff" in warnings),
             "spatial_script_warning": spatial_warning,
             "spatial_script_gate": spatial_hard_gate,
+            "spatial_role_script_gate": spatial_role_hard_gate,
         },
         "_facts": facts,
     }
