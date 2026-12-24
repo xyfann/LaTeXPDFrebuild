@@ -76,7 +76,54 @@ print(report["summary"]["roundtrip_passed"])
 ```
 
 Internal building blocks (`latexpdfrebuild.analyze`, `.emit`, `.verify`) are
-also importable for experiments.
+also importable for experiments. Note: `latexpdfrebuild.verify` is the legacy
+page-exact verifier used by `convert`; **Verifier v2 lives in the separate
+`latexpdfrebuild.verification` subpackage** (not re-exported at package top
+level, and independent of the converter):
+
+```python
+from latexpdfrebuild.verification import (
+    verify_documents, verify_batch, run_selftest, write_report_html,
+)
+
+# Single document pair (rebuilt PDF already compiled, or pass tex_path + rebuilt=None to compile):
+r = verify_documents(
+    r"orig.pdf",
+    r"rebuilt.pdf",
+    # tex_path=r"rebuilt.tex", md_path=r"rebuilt.md", ref_tex_path=r"orig_source.tex",
+    profile="ai_read",          # "ai_read" | "visual" | "facsimile"
+    retest=True,                # optional deterministic MD math repair + retest
+    # do_compile=True, engine="xelatex", work_dir=r"out\verify_work",
+)
+print(r["summary"]["passed"])          # True only when hard_bin == "H1" and hard_gates_passed
+print(r["binning"]["label"])           # e.g. 'H4/B43 FORMULA_SCRIPT ...'
+print(r["binning"]["all_bins"], r["binning"]["not_run"])
+print(r["scores"]["composite"])        # 0-100 continuous score (display/reference only)
+
+# Write a standalone HTML report with page defect maps:
+write_report_html(r, r"out\verify_report.html")
+
+# Batch with ATE yield (FPY / final yield), hard/soft bins and failure Pareto:
+batch = verify_batch(
+    [{"name": "doc1", "original": r"orig.pdf", "rebuilt": r"rebuilt.pdf"}],
+    profile="ai_read",
+)
+print(batch["summary"]["first_pass_yield"], batch["summary"]["final_yield"])
+
+# Self-calibration (golden PDF + 5 controlled mutants; returns dict with "passed"):
+ok = run_selftest()["passed"]
+```
+
+Key optional parameters of `verify_documents(original, rebuilt=None, ...)`:
+`profile` (`ai_read`/`visual`/`facsimile`), `overrides` (dict merged into profile
+thresholds/gates such as `spatial_script_hard_gate`), `tex_path`, `md_path`,
+`ref_tex_path`, `do_compile`, `engine`, `work_dir`, `retest`, `check_objects`
+(set `False` yields conditional `B23/H2`, never H1), `max_examples`,
+`require_tex_source`. Other exports in `latexpdfrebuild.verification` include
+`run_corpus_benchmark`, `save_benchmark_outputs`, `build_baseline`,
+`compare_against_baseline`, `render_report_html`, `render_batch_html`,
+`write_batch_html`, `extract_stream` and `summarize_batch`. When running from a
+source checkout without installing, prefix commands with `PYTHONPATH=src`.
 
 ## How verification works
 
