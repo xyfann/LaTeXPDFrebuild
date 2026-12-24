@@ -116,8 +116,15 @@ soft bins (Bxx)** plus 0–100 scores:
 It also supports compiling a `.tex` in an isolated work directory, deterministic
 Markdown repair-and-retest, batch first-pass yield (FPY) / final yield with
 failure Pareto tables, self-contained HTML reports with page defect maps, and
-mutation-based self-calibration.  See [docs/VERIFIER.md](docs/VERIFIER.md) and
-[docs/BINNING.md](docs/BINNING.md).
+mutation-based self-calibration.  See [docs/VERIFIER.md](docs/VERIFIER.md),
+[docs/BINNING.md](docs/BINNING.md) and [docs/TESTING.md](docs/TESTING.md).
+
+It also ships with a **high-complexity corpus benchmark** (`verify-corpus`):
+16 self-authored multi-engine LaTeX templates (CM/Palatino/libertine/newtx,
+xeCJK, Unicode math, TikZ/PNG/table rules, two-column, 16k-token dense prose),
+11 metamorphic relations, 20 injected-fault mutants, seeded stream/AST fuzz
+properties, adversarial unit probes, and a **baseline ledger** that separates
+new regressions from known XFAIL defects (XPASS reported when fixed).
 
 ```powershell
 python -m latexpdfrebuild verify-doc original.pdf rebuilt.pdf `
@@ -126,6 +133,10 @@ python -m latexpdfrebuild verify-doc original.pdf rebuilt.pdf `
 
 python -m latexpdfrebuild verify-batch manifest.json --retest --min-yield 0.95 --out batch.json --html batch.html
 python -m latexpdfrebuild verify-selftest
+
+python -m latexpdfrebuild verify-corpus --smoke `
+  --baseline tests\verifier_corpus_baseline.json `
+  --html out\verify_corpus_smoke.html
 ```
 
 Legacy `verify` and `convert` are unchanged.

@@ -1,0 +1,691 @@
+{
+  "schema": "latexpdfrebuild.corpus_baseline/1",
+  "smoke_case_ids": [
+    "baseline/self/cm_macro_alg",
+    "baseline/recompile/cm_macro_alg",
+    "baseline/ref_tex_self/cm_macro_alg",
+    "baseline/ref_tex_self/amsmath_grids",
+    "baseline/self/cjk_styles",
+    "baseline/self/graphics_objects",
+    "baseline/recompile/graphics_objects",
+    "metamorphic/pagination_reflow/paginate_newpage",
+    "metamorphic/math_delim_syntax_ast/delim_dollar_to_paren_ast",
+    "metamorphic/macro_vs_inline_ast/macro_to_inline_ast",
+    "metamorphic/delimiter_sizing_ast/left_right_equiv_parens",
+    "metamorphic/ligature_representation/disable_ligatures",
+    "metamorphic/textwidth_hyphenation_reflow/textwidth_narrower_prose",
+    "fault/script_flatten/exponent_flatten_to_base",
+    "fault/symbol_substitution/flip_inequality",
+    "fault/cjk_bold_lost/cjk_simhei_bold_to_simsun",
+    "fault/math_alphabet_style_lost/mathcal_style_to_plain",
+    "fault/math_alphabet_style_lost/math_blackboard_to_plain",
+    "fault/reading_order_swap/swap_adjacent_items",
+    "fault/partial_image_loss/drop_1_of_4_images",
+    "fault/image_content_swap/swap_image_content_same_size",
+    "fault/vector_path_loss/drop_1_of_5_tikz_fills",
+    "fault/large_stream_localization/dense_single_char_edit"
+  ],
+  "smoke": {
+    "cases": {
+      "baseline/self/cm_macro_alg": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/cm_macro_alg": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/cm_macro_alg": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/amsmath_grids": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "baseline/self/cjk_styles": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/graphics_objects": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/graphics_objects": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "metamorphic/pagination_reflow/paginate_newpage": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "metamorphic/math_delim_syntax_ast/delim_dollar_to_paren_ast": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "metamorphic/macro_vs_inline_ast/macro_to_inline_ast": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "metamorphic/delimiter_sizing_ast/left_right_equiv_parens": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "metamorphic/ligature_representation/disable_ligatures": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "metamorphic/textwidth_hyphenation_reflow/textwidth_narrower_prose": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/script_flatten/exponent_flatten_to_base": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/symbol_substitution/flip_inequality": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B40"
+      },
+      "fault/cjk_bold_lost/cjk_simhei_bold_to_simsun": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/math_alphabet_style_lost/mathcal_style_to_plain": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B47"
+      },
+      "fault/math_alphabet_style_lost/math_blackboard_to_plain": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B47"
+      },
+      "fault/reading_order_swap/swap_adjacent_items": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/partial_image_loss/drop_1_of_4_images": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/image_content_swap/swap_image_content_same_size": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/vector_path_loss/drop_1_of_5_tikz_fills": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/large_stream_localization/dense_single_char_edit": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B40"
+      }
+    },
+    "properties": {
+      "stream_alignment_mass_bounded_by_levenshtein": {
+        "trials": 120,
+        "min_passed": 120
+      },
+      "stream_font_family_alias_invariance": {
+        "trials": 8,
+        "min_passed": 8
+      },
+      "stream_large_single_edit_exact": {
+        "trials": 8,
+        "min_passed": 0
+      },
+      "stream_pass_iff_sequence_equal": {
+        "trials": 166,
+        "min_passed": 166
+      },
+      "stream_schema_and_example_caps": {
+        "trials": 166,
+        "min_passed": 166
+      },
+      "stream_small_single_edit_exact": {
+        "trials": 30,
+        "min_passed": 30
+      },
+      "stream_zipf_math_large_single_edit_exact": {
+        "trials": 8,
+        "min_passed": 8
+      },
+      "ast_array_column_spec_not_a_cell": {
+        "trials": 4,
+        "min_passed": 0
+      },
+      "ast_canonical_rendering_equivalence": {
+        "trials": 60,
+        "min_passed": 60
+      },
+      "ast_delimiter_sizing_wrapper_equivalence": {
+        "trials": 12,
+        "min_passed": 8
+      },
+      "ast_math_extractor_finds_expected_segments": {
+        "trials": 3,
+        "min_passed": 1
+      },
+      "ast_nested_grid_environments_parse": {
+        "trials": 3,
+        "min_passed": 0
+      },
+      "ast_similarity_distinguishes_semantic_permutations": {
+        "trials": 5,
+        "min_passed": 2
+      },
+      "ast_text_spaces_preserved": {
+        "trials": 1,
+        "min_passed": 0
+      },
+      "ast_valid_grammar_expressions_parse": {
+        "trials": 60,
+        "min_passed": 60
+      }
+    },
+    "adversarial": {
+      "adv_ligature_vs_separate_letters": false,
+      "adv_unicode_superscript_not_plain_digit": false,
+      "adv_simhei_distinguished_from_simsun": false,
+      "adv_half_images_lost_fails_objects": false,
+      "adv_md_inline_code_dollar_ignored": false,
+      "adv_md_currency_dollars_not_math": false,
+      "adv_tex_escaped_backslash_then_comment": false,
+      "adv_pure_reorder_gets_reading_order_bin": false
+    }
+  },
+  "full_reference": {
+    "cases": {
+      "baseline/self/cm_macro_alg": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/cm_macro_alg": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/cm_macro_alg": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/amsmath_grids": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/amsmath_grids": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/amsmath_grids": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "baseline/self/palatino_newpx": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/palatino_newpx": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/palatino_newpx": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/libertine_font": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/libertine_font": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/libertine_font": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/newtx_font": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/newtx_font": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/newtx_font": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/xelatex_math_alphabets": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/xelatex_math_alphabets": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/xelatex_math_alphabets": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/lualatex_unicode": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/lualatex_unicode": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/lualatex_unicode": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/cjk_styles": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/cjk_styles": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/cjk_styles": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/ligature_prose": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/ligature_prose": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/ligature_prose": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B11"
+      },
+      "baseline/self/prose_hyphenation": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/prose_hyphenation": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/prose_hyphenation": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B11"
+      },
+      "baseline/self/tables_rules": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/tables_rules": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/tables_rules": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/graphics_objects": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/graphics_objects": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/graphics_objects": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B11"
+      },
+      "baseline/self/twocolumn_layout": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/twocolumn_layout": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/twocolumn_layout": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/hyperref_footnotes": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/hyperref_footnotes": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/hyperref_footnotes": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/theorems_lists_styles": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/theorems_lists_styles": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/theorems_lists_styles": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/self/dense_multipage": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/recompile/dense_multipage": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "baseline/ref_tex_self/dense_multipage": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "metamorphic/pagination_reflow/paginate_newpage": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "metamorphic/pagination_reflow/paginate_taller_page": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "metamorphic/math_delim_syntax/delim_dollar_to_paren_pdf": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "metamorphic/math_delim_syntax_ast/delim_dollar_to_paren_ast": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "metamorphic/macro_vs_inline/macro_to_inline_pdf": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "metamorphic/macro_vs_inline_ast/macro_to_inline_ast": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "metamorphic/delimiter_sizing_ast/left_right_equiv_parens": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B44"
+      },
+      "metamorphic/ligature_representation/disable_ligatures": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "metamorphic/font_family_serif_swap/swap_cm_to_lmodern": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "metamorphic/textwidth_hyphenation_reflow/textwidth_narrower_prose": {
+        "met_expected": false,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "metamorphic/macro_vs_inline/cjk_heading_macro_equiv": {
+        "met_expected": true,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/sup_to_sub/inline_sup_end_to_sub": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/script_flatten/exponent_flatten_to_base": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/symbol_substitution/flip_inequality": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B40"
+      },
+      "fault/token_deletion/drop_token_qw37": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/token_substitution/swap_math_letters": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B40"
+      },
+      "fault/fraction_bar_removed/frac_bar_removed_genfrac": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/many_fraction_bars_removed/drop_half_fraction_bars": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/bold_lost/bold_prose_removed": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B47"
+      },
+      "fault/italic_lost/italic_prose_removed": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B47"
+      },
+      "fault/cjk_bold_lost/cjk_simhei_bold_to_simsun": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/math_alphabet_style_lost/mathcal_style_to_plain": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B47"
+      },
+      "fault/math_alphabet_style_lost/math_blackboard_to_plain": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B47"
+      },
+      "fault/reading_order_swap/swap_adjacent_items": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/reading_order_swap/swap_sentence_order": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B41"
+      },
+      "fault/partial_image_loss/drop_1_of_4_images": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/image_area_loss/drop_1_image_of_2_scaled": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/image_content_swap/swap_image_content_same_size": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/vector_path_loss/drop_1_of_5_tikz_fills": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/link_annotation_loss/remove_hyperlink_annotation": {
+        "met_expected": false,
+        "hard_bin": "H1",
+        "soft_bin": "B10"
+      },
+      "fault/large_stream_localization/dense_single_char_edit": {
+        "met_expected": true,
+        "hard_bin": "H4",
+        "soft_bin": "B40"
+      }
+    },
+    "properties": {
+      "stream_alignment_mass_bounded_by_levenshtein": {
+        "trials": 120,
+        "min_passed": 120
+      },
+      "stream_font_family_alias_invariance": {
+        "trials": 30,
+        "min_passed": 30
+      },
+      "stream_large_single_edit_exact": {
+        "trials": 40,
+        "min_passed": 0
+      },
+      "stream_pass_iff_sequence_equal": {
+        "trials": 350,
+        "min_passed": 350
+      },
+      "stream_schema_and_example_caps": {
+        "trials": 350,
+        "min_passed": 350
+      },
+      "stream_small_single_edit_exact": {
+        "trials": 160,
+        "min_passed": 160
+      },
+      "stream_zipf_math_large_single_edit_exact": {
+        "trials": 30,
+        "min_passed": 30
+      },
+      "ast_array_column_spec_not_a_cell": {
+        "trials": 4,
+        "min_passed": 0
+      },
+      "ast_canonical_rendering_equivalence": {
+        "trials": 240,
+        "min_passed": 240
+      },
+      "ast_delimiter_sizing_wrapper_equivalence": {
+        "trials": 12,
+        "min_passed": 8
+      },
+      "ast_math_extractor_finds_expected_segments": {
+        "trials": 3,
+        "min_passed": 1
+      },
+      "ast_nested_grid_environments_parse": {
+        "trials": 3,
+        "min_passed": 0
+      },
+      "ast_similarity_distinguishes_semantic_permutations": {
+        "trials": 5,
+        "min_passed": 2
+      },
+      "ast_text_spaces_preserved": {
+        "trials": 1,
+        "min_passed": 0
+      },
+      "ast_valid_grammar_expressions_parse": {
+        "trials": 240,
+        "min_passed": 240
+      }
+    },
+    "adversarial": {
+      "adv_ligature_vs_separate_letters": false,
+      "adv_unicode_superscript_not_plain_digit": false,
+      "adv_simhei_distinguished_from_simsun": false,
+      "adv_half_images_lost_fails_objects": false,
+      "adv_md_inline_code_dollar_ignored": false,
+      "adv_md_currency_dollars_not_math": false,
+      "adv_tex_escaped_backslash_then_comment": false,
+      "adv_pure_reorder_gets_reading_order_bin": false
+    }
+  },
+  "note": "baseline met_expected=True cases must never regress; met_expected=False entries are known defects (XPASS reported when fixed). Generated on self-authored templates only."
+}

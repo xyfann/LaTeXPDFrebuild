@@ -246,6 +246,37 @@ def cmd_verify_selftest(args: argparse.Namespace) -> int:
     return 0 if r["passed"] else 1
 
 
+def cmd_verify_corpus(args: argparse.Namespace) -> int:
+    from .verification.benchmark import run_corpus_benchmark, save_benchmark_outputs
+
+    baseline = None
+    if args.baseline:
+        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+    report = run_corpus_benchmark(
+        mode="smoke" if args.smoke else "full",
+        cache_root=args.cache_dir, workers=args.workers, baseline=baseline,
+    )
+    written = save_benchmark_outputs(
+        report, json_path=args.json_out, html_path=args.html, md_path=args.md,
+    )
+    s = report["summary"]
+    print(f"Corpus {report['mode']}: cases={len(report['cases'])} harness_issues={len(report['harness_issues'])} time={report['timing']['total_s']}s")
+    print(f"  蜕变不变量通过率: {s['metamorphic']['met_expected']}/{s['metamorphic']['total']} ({s['metamorphic']['pass_rate']*100:.1f}%)")
+    print(f"  核心故障 kill 率: {s['faults']['core']['kill_rate']*100:.1f}% "
+          f"(漏检 H1: {s['faults']['core']['escaped_h1_false_pass']}, 验证器 H5: {s['faults']['core']['verifier_error_h5']}) "
+          f"软 bin 精确率: {s['faults']['core']['bin_accuracy_rate']*100:.1f}%")
+    if report.get("baseline_check"):
+        bc = report["baseline_check"]
+        print(f"  baseline 回归检查: new_regressions={bc['regression_count']} "
+              f"xpass_fixed={len(bc['xpass_fixed_known_failures'])} still_open={bc['known_failures_still_open']}")
+    for k, v in written.items():
+        print(f"  {k}: {v}")
+    if args.baseline:
+        return 0 if report.get("baseline_check", {}).get("regression_count", 0) == 0 and not report["harness_issues"] else 1
+    # Pure benchmark run: exit 0 for harness success (faults found are findings, not runner errors).
+    return 1 if report["harness_issues"] else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="latexpdfrebuild",
@@ -321,6 +352,16 @@ def build_parser() -> argparse.ArgumentParser:
     pvs.add_argument("--json", action="store_true")
     pvs.add_argument("--keep-dir", help="keep generated test PDFs in directory")
     pvs.set_defaults(func=cmd_verify_selftest)
+
+    pvc = sub.add_parser("verify-corpus", help="high-complexity corpus benchmark (metamorphic, fault injection, fuzz properties)")
+    pvc.add_argument("--smoke", action="store_true", help="run representative smoke subset")
+    pvc.add_argument("--cache-dir", help="compile cache directory (2-pass TeX builds)")
+    pvc.add_argument("--workers", type=int, default=6)
+    pvc.add_argument("--baseline", help="baseline ledger JSON for regression comparison")
+    pvc.add_argument("--json-out", help="write full benchmark JSON")
+    pvc.add_argument("--html", help="write benchmark HTML summary")
+    pvc.add_argument("--md", help="write benchmark Markdown summary")
+    pvc.set_defaults(func=cmd_verify_corpus)
     return p
 
 

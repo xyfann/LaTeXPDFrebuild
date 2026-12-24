@@ -40,6 +40,9 @@ src/latexpdfrebuild/verification/
 ├── batch.py           # 批量验证、FPY/Final Yield 与软 bin 帕累托
 ├── htmlreport.py      # 自包含 HTML 报告与页面 bbox 缺陷地图（单份/批量）
 ├── selftest.py        # 黄金基线 + 5 类受控变异 PDF 的验证器自校准
+├── corpus_templates.py # 16 份自造跨引擎模板、11 条蜕变关系、20 个故障注入算子
+├── fuzz.py            # 流对齐/AST 属性模糊测试（固定 seed）与对抗边界单元
+├── benchmark.py       # 两遍以上编译缓存、verify-corpus 基准指标与基线账本对比、HTML/MD 报告
 └── engine.py          # preflight -> 编译 -> 测量 -> 评分 -> 分 bin -> 重测 的总编排
 ```
 
@@ -132,7 +135,33 @@ selftest = run_selftest()
 assert selftest["passed"]
 ```
 
-## 6. 下一步路线（验证器继续做大做强）
+## 6. 高复杂度基准测试集（`verify-corpus`）
+
+为了暴露小样本单元测试掩盖的特化与漏检问题，新增独立于转换器的 `verify-corpus` 命令（详见 [TESTING.md](TESTING.md)）：
+
+- **16 份自造跨引擎模板**（`pdflatex` / `xelatex` / `lualatex`；CM 宏、newpx、libertine、newtx、xeCJK 宋黑楷、unicode-math、矩阵网格、4 张 PNG + TikZ 曲线、表格线、双栏、脚注链接、连字/断词散文、16k+ token 密集多页）。
+- **11 条蜕变不变量**（分页、纸高变化、`$...$`→`\(...\)`、宏展开、`\left/\right`、禁用连字、字体替换、行宽断词等），期望仍判 H1 或内容/样式通过。
+- **20 个故障注入变异**（17 core + 3 subtle），用真实编译后的 PDF 测量 kill rate、H1 假 PASS 漏检率、验证器自身错误率（H5）与软 bin 精确率。
+- **属性模糊与对抗单元**：Levenshtein 距离界、pass⟺序列相等、字体别名不变量、AST 解析/等价/抽取/相似度性质，以及 8 个对抗边界单元。
+- **基线账本**：`tests/verifier_corpus_baseline.json` 把已知缺陷记为 XFAIL（跟踪 `min_passed`），只允许新修复（XPASS）而不允许任何已通过的 case 退化。
+
+```powershell
+python -m latexpdfrebuild verify-corpus --smoke `
+  --baseline tests\verifier_corpus_baseline.json `
+  --json-out out\verify_corpus_smoke.json --html out\verify_corpus_smoke.html
+
+python -m latexpdfrebuild verify-corpus `
+  --baseline tests\verifier_corpus_baseline.json `
+  --json-out out\verifier_corpus_full.json `
+  --html out\verifier_corpus_report.html --md out\verifier_corpus_report.md
+```
+
+当前首轮全量基线暴露的主要已知缺陷（已纳入账本 XFAIL，供后续 P0 与去特化修复对照）：
+- 蜕变不变量通过率仅 **3/11**（分页页码过滤、`\(...\)` 抽取、宏未展开 AST 硬杀、嵌套矩阵连坐、连字 token 粒度等）。
+- 核心故障 kill 率 **70.6%（12/17）**，**5 例漏检进 H1 假 PASS**（中文黑体变宋体得 100 分；丢 1/4 或 1/2 图片、同尺寸换图、丢 1/5 矢量填充圆因对象计数容差全部漏检）；软 bin 精确率仅 **47.1%**。
+- 自比基线 `ref_tex_self_ast` 仅 **15/16**（`amsmath_grids` 源码 AST 自比失败）；超过 8000 token 的均匀低熵流因 `autojunk` 导致大流单字精确定位 **0/40**。
+
+## 7. 下一步路线（验证器继续做大做强）
 
 1. **PDF-only 公式结构抽取**：在保持重排鲁棒的前提下恢复分式/矩阵/定界符的局部结构，减少目前对 `--ref-tex` 的依赖。
 2. **更多自动重测动作**：扩展 `repair.py` 到可证明保守的 TeX 数学规范化（在安全测试覆盖后开启），并接入局部区域重测。
