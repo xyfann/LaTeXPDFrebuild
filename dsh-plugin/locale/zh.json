@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "LaTeX-PDF 逆向还原（LaTeXPDFrebuild）",
-    "description": "将 LaTeX 生成的原生数字 PDF 还原为 LaTeX、Markdown 并给出逐字形 roundtrip 报告。只支持 LaTeX 生成的 PDF，不适用于任意 PDF 或扫描件。",
+    "title": "LaTeXPDFrebuild — LaTeX PDF 重建与验收",
+    "description": "将 TeX 引擎生成的原生 PDF 重建为 LaTeX/Markdown 并做旧版几何 roundtrip 验收（不支持扫描件或任意 PDF）。Python 包另带独立的验证器 v2（verify-doc / verify-batch 命令）。",
     "detail": "docs/DETAIL.md"
   }
 }

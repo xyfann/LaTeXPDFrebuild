@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "LaTeX-PDF decompiler (LaTeXPDFrebuild)",
-    "description": "Convert LaTeX-generated born-digital PDFs to LaTeX, Markdown and a roundtrip report. Only LaTeX-generated PDFs are supported — not arbitrary PDFs or scans.",
+    "title": "LaTeXPDFrebuild — LaTeX PDF Rebuilder & Verifier",
+    "description": "Inspect and rebuild TeX-born PDFs into LaTeX/Markdown with legacy roundtrip checks (no scans or arbitrary PDFs). The Python package also ships standalone Verifier v2 (verify-doc / verify-batch).",
     "detail": "docs/DETAIL.md"
   }
 }

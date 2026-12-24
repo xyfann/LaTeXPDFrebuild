@@ -1,71 +1,282 @@
 # LaTeXPDFrebuild (`latexpdfrebuild`)
 
-**Rebuild LaTeX from TeX-generated PDF display lists — math-heavy documents + Markdown + roundtrip report.**
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0%20(No%20Claude)-red.svg)](#license-and-credits)
+[![Input scope](https://img.shields.io/badge/Input-TeX--born%20PDF%20only-lightgrey.svg)](#scope-and-limits)
+[![OCR](https://img.shields.io/badge/OCR-not%20used-brightgreen.svg)](#why-this-project)
 
-> Scope: only born-digital PDFs produced by a LaTeX engine (`pdfTeX`, `XeTeX`,
-> `LuaTeX`, `dvipdfmx`). This is **not** a general PDF converter, not OCR,
-> and not for scanned papers. Inputs whose producer is not a TeX engine are
-> rejected with an explicit error. See [Scope and limits](#scope-and-limits).
+**Deterministic rebuilding of LaTeX-generated PDFs into LaTeX and Markdown (no OCR), plus an ATE-inspired Verifier v2 with hard gates, formula/script and style-class checks, and yield analytics.**
 
-`latexpdfrebuild` reads the positioned glyphs, fonts, font sizes, rules and
-layout of a LaTeX-generated PDF, reconstructs the text / mathematics
-structure, emits readable LaTeX and Markdown with real `$...$` / `$$...$$`
-math, and then **proves the result by recompiling it and comparing it glyph by
-glyph with the original PDF**. No vision model is used in the conversion
-pipeline.
+> **中文速览**：`LaTeXPDFrebuild` 面向 **LaTeX 引擎生成的原生数字 PDF**（非扫描件、非任意 PDF，不用 OCR）。
+> 目标有两条：① 重建出供 **AI 模型读取**的 LaTeX / Markdown，比直接读 PDF 更省 token，且**文字与公式零错**；② 重建 `.tex` 再编译的 PDF 与 Markdown 预览在**人类视觉与排版样式上接近原 PDF**（粗体/斜体等样式类别必须可区分，**换行、分页、页数增减无所谓**，字体族不必相同）。
+> 当前最成熟的核心模块是独立的 **验证器 v2**（ATE 硬 bin H1–H5 + 软 bin 分 bin、六维测量、基线账本回归门禁）；转换器持续演进，当前仍以单栏确定性布局重构为主。本仓库自 `836535c` 起采用 **MITNC-1.0**（源码可得、明确排除 Anthropic 系主体使用，非 OSI 开源，详见[许可证](#license-and-credits)）。
 
-## Install
+- [Why this project](#why-this-project)
+- [Verifier v2 (flagship module)](#verifier-v2-flagship-module)
+  - [What the verifier measures](#what-the-verifier-measures)
+  - [ATE binning and safety invariants](#ate-binning-and-safety-invariants)
+  - [Profiles and corpus benchmark results](#profiles-and-corpus-benchmark-results)
+  - [Verifier CLI and Python API](#verifier-cli-and-python-api)
+  - [Honest boundaries and known limits](#honest-boundaries-and-known-limits-of-verifier-v2)
+- [Converter](#converter)
+- [Install](#install)
+- [Testing and corpus regression gate](#testing-and-corpus-regression-gate)
+- [Roadmap](#roadmap)
+- [Optional DSH integration and agent skill](#optional-dsh-integration-and-agent-skill)
+- [Scope and limits](#scope-and-limits)
+- [Documentation map](#documentation-map)
+- [License and credits](#license-and-credits)
 
-```powershell
-python -m pip install -e .
-```
+## Why this project
 
-Requirements: Python ≥ 3.10, `pymupdf`, `pdfminer.six`, `pdfmath==0.1.0`
-(installed automatically), and TeX Live (for verification: `pdflatex` and
-`xelatex`; `xy` package for Xy-pic diagrams). The test system was Python 3.14,
-TeX Live 2024, DSH 0.3.0-rc.3.
+Most PDF→Markdown / PDF→LaTeX tools (MinerU, Marker, Nougat, olmOCR, …) focus on
+turning pages into a plausible document and measuring average scores on an
+offline benchmark with human- or source-prepared ground truth. At conversion
+time on a *new* PDF, they have no independent oracle checking the output back
+against the source.
 
-For this machine the package is installed in editable mode from this checkout
-(`python -m pip install -e . --no-deps`); `python -m latexpdfrebuild …` works from
-any directory. The `Scripts` directory of this Python is not on PATH, so use
-`python -m latexpdfrebuild` (or add that directory to PATH) rather than relying
-on the bare console command.
+`LaTeXPDFrebuild` takes the deterministic route for **born-digital TeX PDFs**:
+the source PDF itself is the ground-truth glyph stream (no vision model, no
+OCR guessing). Verifier v2 checks the rebuilt PDF and generated `.tex`/`.md`
+directly against that stream with **hard gates for content and formula errors**,
+and only uses continuous 0–100 scores as supplementary information.
 
-## CLI
+Product priorities (in order):
 
-```powershell
-# metadata + scope check (rejects non-LaTeX PDFs)
-latexpdfrebuild inspect "paper.pdf"
+1. **Content and formula exactness**: characters, mathematical symbols,
+   superscript/subscript roles, reading order, figures/rules and link targets.
+2. **Semantic/structural usefulness for AI readers**: compilable `.tex` and
+   clean `.md` that are far cheaper in tokens than PDF pages.
+3. **Human-visible typographic closeness**: weight (`bold` vs `normal`), slant
+   (`italic` vs `roman`), family class (`serif`/`sans`/`mono`/`bb`/…), small
+   caps and relative size tier — **not** exact font family names or exact line/page
+   breaks.
+4. **Token efficiency**: measured with documented heuristics for relative
+   MD/TeX/PDF budget comparisons.
 
-# one PDF
-latexpdfrebuild convert "paper.pdf" --out out\paper
+> **Scope**: inputs must be PDFs produced by a TeX engine (`pdfTeX`, `XeTeX`/
+> `xelatex`→`xdvipdfmx`, `LuaTeX`, `dvipdfmx`). Scans, Word/browser PDFs and
+> arbitrary PDFs are out of scope. Conversion scope and Verifier v2 verification
+> scope are not identical — see the specific sections below.
 
-# a directory of PDFs
-latexpdfrebuild convert path\to\pdfs --out out\batch --pattern "*.pdf"
+## Verifier v2 (flagship module)
 
-# compare a rebuilt PDF with the original (stand-alone oracle)
-latexpdfrebuild verify original.pdf rebuilt.pdf
-```
+A standalone verifier lives in `src/latexpdfrebuild/verification/` and the
+`latexpdfrebuild.verification` Python package. It is **independent of the
+converter**: you can use it to check PDFs and `.tex`/`.md` produced by *any*
+pipeline, not just this project's `convert`.
 
-`convert` exits 0 only when the roundtrip verification passed. A conversion
-that cannot be completed honestly reports `CHECK` / a non-zero exit status
-and writes the details into the report; it does not silently drop glyphs.
+### What the verifier measures
 
-### Outputs
-
-| File | Content |
+| Dimension | What is measured |
 |---|---|
-| `<name>.tex` | Complete compilable LaTeX (`article`, amsmath/amssymb; Xy-pic when needed) |
-| `<name>.md` | Readable Markdown: headings, paragraphs, bold theorem labels, `$...$` / `$$...$$` math |
-| `<name>.report.json` | Per-page and per-region provenance: bbox, glyph ids, font/confidence, unknowns, verification details |
-| `<name>.verify.pdf` | The recompiled PDF produced from `<name>.tex` |
+| `content` | Reading-order text/math glyph stream (math-alphabet style folding; superscript/subscript digits like `²`/`₂` are **not** NFKC-folded into plain digits) **plus word-space boundaries** (`hello world` glued into `helloworld` fails `content` and routes to `B41`). Ignores line/page breaks, page count and strict running headers/footers/page numbers (numeric / `Page N` / uppercase canonical Roman forms in page-edge bands — lone body lines like `x` or `Civil` are not swallowed). Long streams (>8000 tokens) are aligned exactly (prefix/suffix + anchored splitting, **no difflib `autojunk`**), so a 1-character edit in a 16k-token stream is localized to exactly 1 substitution. |
+| `style` | Per-token style classes `(weight, slant, family, caps, size_tier)` with font-family names collapsed (`CMBX12` ≈ `LMRoman-Bold`); reports bold/italic preservation F1. |
+| `formula` | Script spatial offsets on every profile. **Superscript↔subscript role flips** (`spatial_role_hard_gate=true` by default in all three profiles) are a hard gate (`H4/B43`) and `formula.status` reflects gate failures. Pure baseline-offset drift (`spatial_script_hard_gate`) is advisory in `ai_read`/`visual` and hard in `facsimile`. Optional `--ref-tex` source AST comparison: when rendered PDFs already match, source-level AST differences are `source_style_diff` warnings instead of hard failures. |
+| `objects` | **Per-object image matching** by exact digest + 64-bit dHash + mean RGB (detects dropped images and same-size content swaps; tolerates rescaling/re-encoding), **relative image-order preservation** (swapped side-by-side or stacked figure placements fail `B45` while normal reflow passes), and **near-zero-loss** checks on vector drawings, rules, links (**URI target non-loss**: retargeted hyperlinks fail `B45`) and annotations. Object extraction errors fail closed. |
+| `layout_style` | Page-independent metrics: line-pitch ratio, left/right margin ratios (median of per-row endpoints), size-tier and family-class distributions. Drift is conditional (`B20/H2`) in `ai_read`/`visual`, hard (`H4`) in `facsimile`. |
+| `artifacts` | `.tex`/`.md` syntax balance, semantic environment counts, layout-clone noise density, KaTeX risk commands, formula AST parse rate, and heuristic token estimates (MD vs TeX vs PDF plain text). Explicitly supplied missing paths fail closed (`B49/H4` via `artifacts.missing_paths`). |
 
-The report includes absolute paths, per-region LaTeX and glyph ids, and the
-full verification result.
+### ATE binning and safety invariants
 
-## Python API
+Classification follows **ATE-style binning** (details in [docs/BINNING.md](docs/BINNING.md)):
 
-The engine is an ordinary Python package and does not depend on DSH:
+- **Hard bins**: `H1` deliver / `H2` conditional / `H3` repair-and-retest /
+  `H4` hard reject / `H5` invalid input or verifier abort (excluded from
+  converter failure rates).
+- **Soft bins** `Bxx`: stable codes, priority arbitration, `secondary_bins`,
+  `all_bins`, retestability and action hints (`B40` substitution, `B41`
+  missing/extra or glued word spaces, `B42` reading order, `B43` script role,
+  `B44` formula structure, `B45` object/URL loss or image order, `B47` style
+  loss, `B49` missing requested `.tex`/`.md` file, `B30` Markdown KaTeX risk, …).
+- **Safety invariants**:
+  - `summary.passed == True` requires **both** `hard_gates_passed == True` and
+    `hard_bin == "H1"`.
+  - A failing soft bin **cannot** be promoted to H1 via `bin_hard_overrides`
+    (the attempt is ignored and logged in `binning.override_warnings`).
+  - Unexecuted requested checks (`not_run` items such as an unpaired
+    `ref_formula` comparison or `--no-objects`) never receive `B10`/`B11` H1;
+    they fall into `B23/H2` conditional (`passed=False`).
+  - CLI `verify-doc` exits `0` for H1 (or for H2 only when `--allow-conditional`
+    is explicitly given), `1` otherwise.
+
+### Profiles and corpus benchmark results
+
+Three profiles tune tolerances (`overrides` can customize any threshold):
+
+| Profile | Use case | Script role-flip gate | Full script `dy` gate | Layout-clone noise (`B22`) |
+|---|---|---|---|---|
+| `ai_read` | AI reading (semantics & tokens first) | Hard (`H4/B43`) | Advisory only | `>120 / 1000 tokens` → `B22/H3` |
+| `visual` | Human visual closeness | Hard (`H4/B43`) | Advisory only | Not triggered |
+| `facsimile` | Strict reproduction | Hard (`H4/B43`) | Hard (`H4/B43`) | Not triggered |
+
+Current corpus snapshot (post-P0 + Plan-A safety round, 2026-12-24, `verify-corpus`
+full run — **0 baseline-ledger regressions** on both full and smoke subsets):
+
+| Metric | Result |
+|---|---|
+| Baseline self-consistency (`self_identity` / `independent_recompile` / `ref_tex_self_ast`) | 16/16, 16/16, 16/16 |
+| Metamorphic invariants (should not be false-rejected) | 8/11 (72.7%) |
+| Core fault kill rate / H1 false-PASS escapes | 16/17 (94.1%) / 1 (CJK SimHei) |
+| Core fault soft-bin accuracy | 16/17 (94.1%) |
+| Subtle semantic probes killed / soft-bin accuracy | 3/3 / 3/3 (100%) |
+| Adversarial probes meeting ideal behavior | 3/8 |
+| Seeded stream/AST strict properties | all 8 strict properties at 100% (large-stream single-edit localization 40/40) |
+
+The benchmark uses **16 self-authored multi-engine LaTeX templates** (CM macros,
+Palatino/libertine/newtx, xeCJK fonts, unicode-math, amsmath grids, PNG + TikZ
+graphics, table rules, two-column, hyperref/footnotes, a 16k-token dense
+multi-page document), **11 metamorphic relations**, **20 injected-fault mutants**
+(17 core + 3 subtle), **seeded stream/AST property fuzzing**, adversarial units,
+and a **baseline ledger** (`tests/verifier_corpus_baseline.json`) that separates
+new regressions from known XFAIL defects and reports XPASS when a known defect
+is fixed.
+
+### Verifier CLI and Python API
+
+```powershell
+# Single document pair. Provide tex_path/md_path/ref_tex_path for source checks,
+# or omit rebuilt.pdf and pass --tex rebuilt.tex (auto-compiles) or --compile.
+python -m latexpdfrebuild verify-doc original.pdf rebuilt.pdf `
+  --tex rebuilt.tex --md rebuilt.md --profile ai_read `
+  --retest --save-json out\verify.json --html out\verify.html
+
+# Compile --tex and verify (2 passes by default, up to 3 if rerun warnings remain,
+# -no-shell-escape enforced; rebuilt positional PDF can be omitted):
+python -m latexpdfrebuild verify-doc original.pdf --tex rebuilt.tex --engine xelatex --html out\verify.html
+
+# Batch with FPY / final yield and Pareto (exit 1 unless final H1 yield >= --min-yield):
+python -m latexpdfrebuild verify-batch manifest.json --retest --min-yield 0.95 --out batch.json --html batch.html
+
+# Golden + 5-mutant self-calibration and high-complexity corpus benchmark:
+python -m latexpdfrebuild verify-selftest
+python -m latexpdfrebuild verify-corpus --smoke --baseline tests\verifier_corpus_baseline.json
+```
+
+Notes on isolated `--tex` compilation: TeX runs in a separate work directory with
+`-no-shell-escape` and old `.pdf`/aux files cleaned beforehand. A PDF pair compiled
+this way keeps its temporary compiled PDF so HTML page overlays can still render
+it; pure PDF-to-PDF checks allocate no scratch directory.
+
+Python API (in the `latexpdfrebuild.verification` subpackage — not re-exported at
+package top level, and **not** the legacy `latexpdfrebuild.verify` module):
+
+```python
+from latexpdfrebuild.verification import (
+    verify_documents, verify_batch, run_selftest, write_report_html,
+)
+
+r = verify_documents(
+    r"orig.pdf",
+    r"rebuilt.pdf",               # or None with tex_path=... to compile
+    tex_path=r"rebuilt.tex",
+    md_path=r"rebuilt.md",
+    # ref_tex_path=r"orig_source.tex",
+    profile="ai_read",            # "ai_read" | "visual" | "facsimile"
+    retest=True,                  # deterministic math-only MD repair + retest
+    # do_compile=True, engine="xelatex", work_dir=r"out\verify_work",
+)
+assert r["summary"]["passed"] == (r["binning"]["hard_bin"] == "H1" and r["summary"]["hard_gates_passed"])
+print(r["binning"]["label"], r["binning"]["all_bins"], r["binning"]["not_run"])
+print(r["scores"]["composite"])        # 0-100 reference score (bin decides delivery)
+write_report_html(r, r"out\verify_report.html")
+
+batch = verify_batch(
+    [{"name": "doc1", "original": r"orig.pdf", "rebuilt": r"rebuilt.pdf"}],
+    profile="ai_read",
+)
+print(batch["summary"]["first_pass_yield"], batch["summary"]["final_yield"])
+print(run_selftest()["passed"])
+```
+
+Key optional arguments of `verify_documents`: `overrides` (dict merged into the
+selected profile), `max_examples`, `check_objects` (`False` → conditional
+`B23/H2`, never H1), `do_compile`, `engine`, `work_dir`, `require_tex_source`.
+Other exports include `render_report_html`, `render_batch_html`,
+`write_batch_html`, `run_corpus_benchmark`, `save_benchmark_outputs`,
+`build_baseline`, `compare_against_baseline`, `extract_stream` and
+`summarize_batch`.
+
+### Honest boundaries and known limits of Verifier v2
+
+- **Not pixel-exact**: it intentionally ignores line breaks, page breaks, page
+  count and font family names. It does not compute per-page pixel similarity;
+  `facsimile` tightens script/style/layout gates but is not a pixel diff.
+- **Semantic structure is audited, not proven**: `.tex`/`.md` checks cover
+  syntax balance, semantic environment counts, layout-clone density and KaTeX
+  risk patterns. They do not prove the source used the best semantic markup or
+  recover original macros (LaTeX→PDF is many-to-one). The KaTeX risk check is a
+  static blacklist, not a real headless KaTeX render.
+- **Formula AST is a lightweight parser**: known gaps (array column specs in
+  cells, nested grids, `\(...\)` extraction and verbatim masking, `\text` spaces,
+  position-paired formulas with no sequence alignment, formulas that both fail
+  parsing scoring `sim=0`, tag-multiset Dice similarity not distinguishing
+  `\frac{a}{b}` from `\frac{b}{a}`) are tracked as XFAIL in the corpus ledger.
+  PDF-matched AST differences are advisory (`source_style_diff`).
+- **Known XFAIL defects**: CJK `SimHei`/黑体 bold recognition (currently the sole
+  core H1 escape, 1/17), font-name regex edge cases (`TimesNewRomanPS-BoldMT`,
+  `CMBXTI10` bold-italic and stroke-based FakeBold), ligature glyph granularity
+  (`ﬁ` vs `f`+`i`), line-end hyphenation (`-` added/removed by line breaks), and
+  large-operator (`∑`) stream order differences under Latin Modern Math.
+- **Additional known round-2 limits not yet fixed**:
+  - **Multi-column reading order**: rows are clustered across the full page
+    width, so two-column pages interleave left/right lines; column reflow on
+    such PDFs can cause false stream diffs (or vice versa).
+  - **Isolated `.tex` compilation assets**: compiling `--tex` copies only the
+    `.tex` text into a scratch directory; sibling PNGs, `\input` files or local
+    `.sty` files are not yet copied (such builds fail with `B46`). Engine
+    auto-detection maps `ctex`/CJK/`unicode-math` to `xelatex` and everything
+    else to `pdflatex`; pass `--engine lualatex` for LuaLaTeX-only documents.
+  - **Edge-band header/footer ambiguity**: bare 1–3 digit numbers or uppercase
+    Roman numerals placed in the top/bottom ~22% page bands and well away from
+    body text can still be filtered as page numbers.
+  - **Object non-loss is one-sided**: extra vector paths or rules do not fail
+    `objects.passed` (missing ones do; extras only lower the continuous score).
+  - **Token estimates are heuristic** (deterministic approximation), not a
+    specific model's tokenizer.
+
+## Converter
+
+The converter (`latexpdfrebuild.convert_pdf` / CLI `convert`) deterministically
+reverses a TeX-generated PDF's display list into `.tex` and `.md`:
+
+- reads positioned glyphs, font names/sizes, rules and layout boxes;
+- reconstructs inline/display math (fractions, scripts, large operators,
+  radicals, matrices/arrays, delimiters, accents), paragraphs, headings and
+  simple Xy-pic shapes into LaTeX and `$...$` / `$$...$$` Markdown;
+- compiles the generated `.tex` with the original TeX engine family and runs the
+  **legacy** page-exact roundtrip verifier (`latexpdfrebuild.verify`), applying
+  deterministic vertical calibration (`\pdfsavepos` markers + fixed-point glue
+  adjustment) and fixed-width horizontal boxes so rows land on measured
+  positions.
+
+### Legacy `verify` vs Verifier v2 — do not confuse them
+
+| Item | Legacy `verify` | Verifier v2 (`verification`) |
+|---|---|---|
+| CLI | `latexpdfrebuild verify` | `latexpdfrebuild verify-doc` / `verify-batch` |
+| Python | `latexpdfrebuild.verify` (`compare_pdfs`) | `latexpdfrebuild.verification` (`verify_documents`) |
+| Used by `convert` | Yes (`summary.roundtrip_passed`, ~1.75 pt gate) | Independent; converter calls it only if you pass it explicitly |
+| Layout model | Page-exact glyph/position tolerance | Reflow-tolerant glyph stream + style classes + objects + layout bands |
+| Disposition | Pass/different | ATE hard bins `H1–H5` + soft bins `Bxx` + continuous scores |
+
+`convert` exits `0` only when its legacy roundtrip gate passes; otherwise it
+reports `CHECK` / a non-zero exit code with details rather than silently dropping
+glyphs. **Why Verifier v2 exists alongside it**: page-exact geometric matching
+penalizes the line/page reflow we explicitly allow, while layout-clone `.tex` can
+score well geometrically without being clean semantic LaTeX. Verifier v2 checks
+reflow-tolerant exact content, style classes and object integrity instead.
+
+### Converter CLI and Python API
+
+```powershell
+# Metadata + TeX-producer scope check (rejects non-LaTeX PDFs)
+python -m latexpdfrebuild inspect "paper.pdf"
+
+# Convert one PDF or a directory of PDFs
+python -m latexpdfrebuild convert "paper.pdf" --out out\paper
+python -m latexpdfrebuild convert path\to\pdfs --out out\batch --pattern "*.pdf"
+```
 
 ```python
 from latexpdfrebuild import inspect_pdf, convert_pdf
@@ -75,339 +286,154 @@ report = convert_pdf(r"paper.pdf", r"out\paper")
 print(report["summary"]["roundtrip_passed"])
 ```
 
-Internal building blocks (`latexpdfrebuild.analyze`, `.emit`, `.verify`) are
-also importable for experiments. Note: `latexpdfrebuild.verify` is the legacy
-page-exact verifier used by `convert`; **Verifier v2 lives in the separate
-`latexpdfrebuild.verification` subpackage** (not re-exported at package top
-level, and independent of the converter):
-
-```python
-from latexpdfrebuild.verification import (
-    verify_documents, verify_batch, run_selftest, write_report_html,
-)
-
-# Single document pair (rebuilt PDF already compiled, or pass tex_path + rebuilt=None to compile):
-r = verify_documents(
-    r"orig.pdf",
-    r"rebuilt.pdf",
-    # tex_path=r"rebuilt.tex", md_path=r"rebuilt.md", ref_tex_path=r"orig_source.tex",
-    profile="ai_read",          # "ai_read" | "visual" | "facsimile"
-    retest=True,                # optional deterministic MD math repair + retest
-    # do_compile=True, engine="xelatex", work_dir=r"out\verify_work",
-)
-print(r["summary"]["passed"])          # True only when hard_bin == "H1" and hard_gates_passed
-print(r["binning"]["label"])           # e.g. 'H4/B43 FORMULA_SCRIPT ...'
-print(r["binning"]["all_bins"], r["binning"]["not_run"])
-print(r["scores"]["composite"])        # 0-100 continuous score (display/reference only)
-
-# Write a standalone HTML report with page defect maps:
-write_report_html(r, r"out\verify_report.html")
-
-# Batch with ATE yield (FPY / final yield), hard/soft bins and failure Pareto:
-batch = verify_batch(
-    [{"name": "doc1", "original": r"orig.pdf", "rebuilt": r"rebuilt.pdf"}],
-    profile="ai_read",
-)
-print(batch["summary"]["first_pass_yield"], batch["summary"]["final_yield"])
-
-# Self-calibration (golden PDF + 5 controlled mutants; returns dict with "passed"):
-ok = run_selftest()["passed"]
-```
-
-Key optional parameters of `verify_documents(original, rebuilt=None, ...)`:
-`profile` (`ai_read`/`visual`/`facsimile`), `overrides` (dict merged into profile
-thresholds/gates such as `spatial_script_hard_gate`), `tex_path`, `md_path`,
-`ref_tex_path`, `do_compile`, `engine`, `work_dir`, `retest`, `check_objects`
-(set `False` yields conditional `B23/H2`, never H1), `max_examples`,
-`require_tex_source`. Other exports in `latexpdfrebuild.verification` include
-`run_corpus_benchmark`, `save_benchmark_outputs`, `build_baseline`,
-`compare_against_baseline`, `render_report_html`, `render_batch_html`,
-`write_batch_html`, `extract_stream` and `summarize_batch`. When running from a
-source checkout without installing, prefix commands with `PYTHONPATH=src`.
-
-## How verification works
-
-The rebuilt `.tex` is compiled with the engine family matching the original
-producer (`pdflatex` for pdfTeX, `xelatex` for xdvipdfmx, `lualatex` for
-LuaTeX), then compared with the original PDF:
-
-1. same page count and page size;
-2. **every glyph**, in reading order: same Unicode character, same font
-   family, same font size, same position (x, baseline y);
-3. horizontal/vertical rules (fraction bars, etc.) have the same geometry;
-4. the maximum displacement must be within the tolerance (default **1.75 TeX
-   points**, about 0.6 mm). `exact` is a verdict **within tolerance**, not a
-   byte-identical PDF claim; PDF metadata/compression are never compared.
-
-A page that differs is reported as `shifted` or `different` with the first
-5000 mismatching glyphs in the JSON report.
-
-### Verifier v2 — multi-dimensional acceptance, ATE binning and corpus benchmark
-
-A standalone verifier lives in `src/latexpdfrebuild/verification/`. It is
-**independent of `convert`** and targets the two product goals directly:
-
-1. **AI-readable output**: text/formula content must be semantically exact
-   (zero missing/extra/substituted characters or formula errors) while being far
-   more token-efficient than raw PDF;
-2. **human-visible closeness**: typographic style classes (bold / italic /
-   small caps / family class / relative size tier) and formula layout must
-   match; **line breaks, pagination, page count and font family names are
-   explicitly ignored**, so semantic reflow is never punished.
-
-#### What the verifier can do
-
-| Dimension | What is measured |
+| Output file | Content |
 |---|---|
-| `content` | Reading-order text/math glyph stream (with ligature-safe symbols, math-alphabet folding; superscript/subscript digits like `²`/`₂` are **not** NFKC-folded into plain digits) **plus word-space boundaries** (`hello world` glued into `helloworld` fails `content` and routes to `B41`). Ignores line/page breaks, page count and strict running headers/footers/page numbers (uppercase canonical Roman numerals and numeric/`Page N` forms only, in header/footer edge bands — lone body lines like `x` or `Civil` are not swallowed). Long streams (>8000 tokens) are aligned exactly (prefix/suffix + anchored splitting, **no difflib `autojunk`**), so a 1-character edit in a 16k-token document is localized to exactly 1 substitution. |
-| `style` | Per-token style classes `(weight, slant, family, caps, size_tier)` with font-family names collapsed (`CMBX12` ≈ `LMRoman-Bold`); reports bold/italic preservation F1. |
-| `formula` | Script spatial offsets on every profile. **Superscript↔subscript role flips** (`spatial_role_hard_gate=true` by default in all three profiles) are a hard gate (`H4/B43`), and `formula.status` reflects gate failures; pure baseline-offset drift (`spatial_script_hard_gate`) is advisory in `ai_read`/`visual` and hard in `facsimile`. Optional `--ref-tex` TeX-source formula AST comparison: when the rendered PDF already matches, source-level AST differences are recorded as `source_style_diff` warnings instead of hard failures. |
-| `objects` | **Per-object image matching** by exact digest + 64-bit dHash + mean RGB (detects dropped images, same-size content swaps, tolerates rescaling/re-encoding), **relative image-order preservation** (swapped side-by-side or stacked figure placements fail `B45` while ordinary reflow passes), and **near-zero-loss** checks on vector drawings, rules, links (also **URI target non-loss**: retargeted hyperlinks fail `B45`) and annotations. Inventory extraction errors fail closed instead of counting as zero objects. |
-| `layout_style` | Page-independent typographic metrics: line-pitch ratio, left/right margin ratios (right margin from per-row endpoints median), size-tier and family-class distributions. Drift is conditional (`B20/H2`) in `ai_read`/`visual`, hard (`H4`) in `facsimile`. |
-| `artifacts` | `.tex`/`.md` syntax balance, semantic environment counts, layout-clone noise density, KaTeX risk commands, formula AST parse rate, and heuristic token estimates (MD vs TeX vs PDF plain text). **Explicitly supplied missing paths fail closed** (`B49/H4` via `artifacts.missing_paths`), never silently treated as "not provided". |
+| `<name>.tex` | Compilable LaTeX (`article`, amsmath/amssymb; Xy-pic when needed) |
+| `<name>.md` | Markdown: headings, paragraphs, bold theorem labels, `$...$` / `$$...$$` math |
+| `<name>.report.json` | Per-page/region provenance (bbox, glyph ids, fonts, unresolved regions, verification details) |
+| `<name>.verify.pdf` | The recompiled PDF produced from `<name>.tex` |
 
-Classification follows **ATE-style binning** (see [docs/BINNING.md](docs/BINNING.md)):
+**Current converter limitations (honest status)**:
 
-* **Hard bins** `H1` deliver / `H2` conditional / `H3` repair-and-retest /
-  `H4` hard reject / `H5` invalid or verifier abort (not counted as a converter
-  defect).
-* **Soft bins** `Bxx` with stable codes, priority arbitration, secondary bins,
-  retestability and action hints (`B40` text substitution, `B41` missing/extra,
-  `B42` reading order, `B43` script placement, `B44` formula structure, `B45`
-  object loss, `B47` style loss, `B30` Markdown KaTeX risk, …).
-* **Safety invariants**: `summary.passed` requires **both** all hard gates
-  passing and `hard_bin == H1`; a failing soft bin can never be promoted to H1
-  through `bin_hard_overrides` (the attempt is ignored and reported in
-  `binning.override_warnings`). Unexecuted requested checks (`not_run` items
-  such as a missing `ref_formula` comparison) cannot receive `B10`/`B11` H1 —
-  they fall into `B23/H2` conditional.
-* **Continuous scores** 0–100 per dimension and profile-weighted composite,
-  with three profiles: `ai_read` (semantic/token first), `visual` (visual
-  closeness), `facsimile` (strict script/layout gates).
+- Converter development is currently **held stable while Verifier v2 is
+  prioritized**. It is best suited to single-column TeX-born math PDFs.
+- Its fixed-position fidelity mechanisms rely on explicit boxes and glue, so
+  `.tex` output can be **layout-heavy** (`\makebox`/`\hspace`/`\kern` density).
+  Verifier v2 `ai_read` deliberately flags such output with `B22/H3`
+  (`LAYOUT_CLONE_BLOAT`) — this is intended to steer toward the planned semantic
+  structure-inversion emitter, not a verifier bug.
+- Complex TikZ/pgfplots graphics, arbitrary Xy-pic diagrams, Beamer, multi-column
+  layouts and some commercial/custom-encoded fonts (e.g. `newpxmath` variants)
+  can leave unresolved regions. Unresolved regions and unsupported vector
+  graphics are recorded in the report with page + bbox and a visible placeholder
+  (not silently dropped); complex TikZ tests explicitly verify a failing verdict.
+- It does not recover the original `.tex` source or macro names (LaTeX→PDF is
+  many-to-one). Exact geometry also depends on the installed TeX Live/package
+  versions.
 
-Workflows built on top of the measurements:
+## Install
 
-* `verify-doc` — single document, JSON + self-contained HTML report with page
-  thumbnails and bbox defect overlays; can compile a `.tex` in an isolated work
-  directory (**2 passes by default**, up to 3 when rerun warnings remain,
-  `-no-shell-escape` enforced, stale PDFs cleaned), and can run deterministic
-  Markdown KaTeX-risk repair + retest without overwriting the input (repair
-  only touches `$...$`/`$$...$$` math spans — never inline code, code fences
-  or prose). Plain PDF-to-PDF checks allocate no scratch temp directory.
-* `verify-batch` — manifest or directory batch; first-pass yield (FPY), final
-  yield after retest, hard/soft bin distributions and failure Pareto tables
-  (H5 excluded).
-* `verify-selftest` — golden baseline + 5 controlled mutant PDFs self-calibration.
-* `verify-corpus` — high-complexity benchmark with **16 self-authored
-  multi-engine LaTeX templates** (CM macros, Palatino/libertine/newtx, xeCJK
-  SimSun/SimHei/KaiTi, unicode-math, amsmath grids, 4 PNGs + TikZ paths, table
-  rules, two-column, hyperref/footnotes, 16k-token dense multipage), **11
-  metamorphic relations** (pagination, paper height, `$...$`→`\(...\)`, macro
-  expansion, `\left/\right`, ligatures off, font swap, narrower text width),
-  **20 injected-fault mutants** (17 core + 3 subtle), **seeded stream/AST
-  property fuzz** and adversarial units, and a **baseline ledger**
-  (`tests/verifier_corpus_baseline.json`) that separates new regressions from
-  known XFAIL defects and reports XPASS when a known defect is fixed.
+Requirements:
 
-Current corpus snapshot (post-P0 + Plan-A safety round, 2026-12-24, `verify-corpus` full run, **0 ledger regressions** on both full and smoke):
-
-| Metric | Result |
-|---|---|
-| Baseline self-consistency (`self_identity` / `independent_recompile` / `ref_tex_self_ast`) | 16/16, 16/16, 16/16 |
-| Metamorphic invariants (should not be false-rejected) | 8/11 (72.7%) |
-| Core fault kill rate / H1 false-PASS escapes | 16/17 (94.1%) / 1 |
-| Core fault soft-bin accuracy | 16/17 (94.1%) |
-| Subtle semantic probes killed / soft-bin accuracy | 3/3 / **3/3 (100%)** |
-| Adversarial probes meeting ideal behavior | 3/8 (up from 2/8; `²` NFKC fold fixed) |
-| Seeded stream/AST strict properties | all 8 strict properties 100% (e.g. large-stream single-edit localization 40/40) |
-
-Plan A (round-2 review) closed six empirically confirmed `H1` false-PASS
-classes that P0 missed: same-row `x²`→`x₂` role flips passing default profiles,
-lone body lines (`x`, `Civil`, `2024`) swallowed by the page-number regex,
-nonexistent explicit `tex/md/ref_tex` paths (and batch `--md-dir` gaps) passing
-H1, word-space deletion (`hello world`→`helloworld`), swapped image placements,
-and retargeted hyperlink URLs — plus math-only repair scoping, `B44` not masking
-prose typos, fail-closed inventory errors, and lazy scratch dirs. All are locked
-by `tests/test_verifier_v2_plan_a.py`.
-
-See [docs/VERIFIER.md](docs/VERIFIER.md), [docs/BINNING.md](docs/BINNING.md)
-and [docs/TESTING.md](docs/TESTING.md).
-
-#### Boundaries — what it does not do (honest limits)
-
-* **Scope**: only born-digital PDFs produced by a TeX engine (`pdfTeX`,
-  `XeTeX`, `LuaTeX`, `dvipdfmx`). No OCR, no scans, no Word/browser PDFs;
-  non-TeX or encrypted/corrupt inputs go to `H5` (`B90`/`B91`), and verifier
-  crashes go to `B99` (invalid test, never counted as a converter defect).
-* **Not pixel-exact**: the verifier intentionally ignores line breaks, page
-  breaks, page count and font family names. It does not check per-page pixel
-  similarity, exact coordinates or exact font names; `facsimile` only tightens
-  script/layout/style gates, it is still not a pixel-diff or full facsimile
-  proof.
-* **Semantic structure is audited, not proven**: `.tex`/`.md` checks cover
-  syntax balance, semantic environment counts, layout-clone noise density,
-  KaTeX risks and token estimates. They do not prove that the reconstructed
-  LaTeX/Markdown uses the *best* semantic markup (e.g. theorem vs plain text)
-  or recover the original source (LaTeX→PDF is many-to-one).
-* **Formula AST is a lightweight parser**: it covers common math constructs
-  and command aliases, not every macro/package or advanced layout. Its parse
-  rate is not a default hard gate; when the PDF matches, `--ref-tex` AST
-  differences are advisory (`source_style_diff`). Known AST parser gaps
-  (array column specs treated as cells, nested grids, `\(...\)` extraction,
-  order-insensitive similarity) are tracked as XFAIL in the corpus ledger.
-* **Known XFAIL defects currently tracked**: CJK bold recognition
-  (`SimHei`/黑体 not yet mapped to `bold`, so removing `\textbf` around a
-  SimHei phrase can still pass as `H1`), ligature glyph granularity (`ﬁ` vs
-  `f`+`i`), line-end hyphenation changes (`-` inserted/removed by line
-  breaking), and occasional reading-order differences for large operators
-  under an alternate math font.
-* **Other known round-2 limits not yet fixed**:
-  - **Multi-column reading order**: rows are clustered across the full page
-    width, so two-column pages interleave left/right lines; column reflow on
-    such PDFs is not guaranteed to avoid false stream diffs.
-  - **Isolated `.tex` compilation assets**: compiling `--tex` copies only the
-    `.tex` text into a scratch directory; sibling PNGs, `\input` files or local
-    `.sty` files are not copied (such builds fail with `B46`). Engine
-    auto-detection covers `ctex`/CJK/unicode-math → `xelatex`, else `pdflatex`
-    (LuaLaTeX-only `fontspec` documents should pass `--engine lualatex`).
-  - **Header/footer ambiguity at page edges**: bare 1–3 digit numbers or
-    uppercase Roman numerals placed in the top/bottom ~22% page bands and well
-    away from body text can still be treated as page numbers.
-  - **Object count "non-loss" is one-sided**: vector paths, rules and links may
-    be duplicated/added without failing `objects.passed` (only missing ones
-    fail; extra vector paths lower the continuous `objects` score only).
-  - **AST comparison limits**: formulas are paired by position (no sequence
-    alignment for inserted/deleted formulas); identical formulas that both
-    fail AST parsing score `sim=0`; `formula` source scoring uses 65% tag-
-    multiset Dice similarity when AST comparison is active; the KaTeX check
-    is a static blacklist, not a real headless KaTeX render.
-* **Token estimates are heuristic** (deterministic approximation), not a
-  specific model tokenizer; use them for relative MD/TeX/PDF comparison only.
-* **Converter untouched**: this verifier is experimental and does not modify
-  the legacy `verify` or `convert` pipelines.
+- **Python ≥ 3.10** (tested on Python 3.14).
+- Dependencies installed automatically by pip: `pymupdf>=1.24`,
+  `pdfminer.six>=20231228`, `pdfmath==0.1.0`.
+- **TeX Live** for compilation-based checks (`pdflatex` and `xelatex`; `lualatex`
+  for the multi-engine corpus templates; `xy` package for Xy-pic documents).
 
 ```powershell
-python -m latexpdfrebuild verify-doc original.pdf rebuilt.pdf `
-  --tex rebuilt.tex --md rebuilt.md --profile ai_read `
-  --retest --save-json out\verify.json --html out\verify.html
-
-python -m latexpdfrebuild verify-batch manifest.json --retest --min-yield 0.95 --out batch.json --html batch.html
-python -m latexpdfrebuild verify-selftest
-
-python -m latexpdfrebuild verify-corpus --smoke `
-  --baseline tests\verifier_corpus_baseline.json `
-  --html out\verify_corpus_smoke.html
+# From the repository root:
+python -m pip install -e .
 ```
 
-Legacy `verify` and `convert` are unchanged.
+- Use the **same Python interpreter** that installed the package. On systems
+  where the `Scripts/` directory is not on `PATH` (or where `python` points to a
+  different version than the one with dependencies installed), invoke
+  `python -m latexpdfrebuild …` (or `py -3.14 -m latexpdfrebuild …` on Windows)
+  instead of the bare `latexpdfrebuild` command.
+- To run directly from a source checkout without installing, set
+  `PYTHONPATH=src` (PowerShell: `$env:PYTHONPATH = "src"`).
 
-### Deterministic layout closure
-
-Two measured, deterministic mechanisms make the recompiled page agree with
-the original:
-
-- **vertical calibration**: the emitted document is compiled with
-  `\pdfsavepos` markers, row baselines are measured and explicit vertical glue
-  is adjusted by fixed-point iteration until each row hits its measured
-  baseline (typically 2 iterations, < 0.01 pt);
-- **horizontal placement**: word/formula chunks are fixed-width boxes whose
-  edges are the measured original x coordinates; a formula box is sized to
-  its original bbox so TeX stretches the formula's own math glue back to the
-  measured width. Explicit pdfmath `\mskip` glues are deduplicated where TeX
-  already supplies the atom spacing; a deterministic 2-variant measurement
-  decides per region whether the explicit glue is kept.
-
-### Accepted scope (v0.1)
-
-- `pdfTeX` (Computer Modern text/math, AMS, Xy-pic) and `xdvipdfmx`/XeLaTeX
-  (Latin Modern OpenType text + CM math) documents in the validation corpus.
-- Text, inline/display math, fractions, scripts, large operators with limits,
-  radicals, matrices/arrays, delimiters, accents.
-- Xy-pic commutative diagrams with the simple two-row / three-column triangle
-  shape (reconstructed as `\xymatrix@C=25pt@R=25pt{...}` with `cmtip` fonts).
-- Verification is a hard gate: a document that does not reproduce every glyph
-  within tolerance is reported, not declared done.
-
-### Scope and limits
-
-- **Only LaTeX-generated born-digital PDFs.** Scans, Word/Office exports,
-  browser prints and post-processed PDFs are out of scope and normally rejected
-  by producer/creator metadata. A PDF that lies about its producer can still be
-  rejected by unsupported glyph coverage.
-- This is experimental decompiler software, not a proof that every possible
-  LaTeX construct is supported. Complex TikZ/pgfplots graphics, arbitrary
-  Xy-pic diagrams, custom fonts, images and multi-column layouts can leave
-  unresolved regions; those are recorded in the report with page + bbox and a
-  visible placeholder in output instead of being dropped.
-- **Complex TikZ test (v0.1):** a 1-page, 113-glyph TikZ figure with rounded
-  nodes, curved arrows and a filled circle is **not** supported. The converter
-  records an `unsupported vector graphics` finding (curved/filled paths +
-  bbox), the roundtrip verdict is `different`, and `convert` exits non-zero.
-  It is never reported as a pass. See [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
-- Exact spacing depends on the installed TeX version and package versions; a
-  different TeX Liveyear can change a tie-break. The verifier will say so.
-- No original `.tex` source recovery is attempted (LaTeX → PDF is many-to-one).
-  We produce a canonical, compilable equivalent.
-- The repository does not redistribute the validation-corpus PDFs. `testdata/` is
-  gitignored.
-
-## Test commands
+## Testing and corpus regression gate
 
 ```powershell
+# Full unit + integration suite (95 tests on a checkout with TeX Live installed;
+# fixture-dependent tests self-skip when optional local PDFs or engines are absent).
 python -m unittest discover -s tests -v
 ```
 
-- `tests/test_synthetic.py` compiles its own small original LaTeX document and
-  round-trips it (skips without pdflatex).
-- `tests/test_fixture_acceptance.py` runs the full acceptance on a locally
-  copied fixture PDF (skips on a clean checkout where the gitignored fixture
-  is absent; override the path with `LATEXPDFREBUILD_ACCEPTANCE_PDF`).
-- `tests/test_tikz_unsupported.py` builds a complex TikZ figure and asserts
-  that v0.1 reports it as unsupported and fails the roundtrip (no false pass).
-- `tests/test_unit.py` covers scope rejection, math normalization and helpers.
-- `tests/test_verifier_v2.py`, `tests/test_verifier_v2_bins.py`,
-  `tests/test_verifier_v2_p0.py` cover verifier v2 style/content/objects/AST
-  checks, ATE binning and the P0 safety fixes (near-zero object loss,
-  autojunk-free large-stream alignment, two-pass/shell-escape-off compilation,
-  `source_style_diff`, H1 override protection).
-- `tests/test_verifier_corpus.py` is the corpus regression gate: transform
-  anchor/non-identity self-checks, strict stream/AST properties, baseline
-  ledger integrity and a smoke benchmark run with `regression_count == 0`
-  against `tests/verifier_corpus_baseline.json` (skips compile parts without
-  TeX engines).
+Test layers:
 
-Acceptance numbers and exact commands are in
-[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
+- `tests/test_synthetic.py`, `tests/test_unit.py`, `tests/test_tikz_unsupported.py`,
+  `tests/test_fixture_acceptance.py`: converter scope rejection, math helpers,
+  synthetic roundtrip, unsupported-TikZ non-false-pass, and optional local
+  fixture acceptance (override with `LATEXPDFREBUILD_ACCEPTANCE_PDF`). See
+  [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
+- `tests/test_verifier_v2.py`, `tests/test_verifier_v2_bins.py`: style classes,
+  content/style/spatial comparison, page-number/header handling, ATE binning,
+  `source_style_diff`, override/H1 safety, retest and CLI behavior.
+- `tests/test_verifier_v2_p0.py`: P0 object near-zero loss, per-object image
+  matching, large-stream exact localization without `autojunk`, two-pass
+  `-no-shell-escape` compilation and stale-PDF cleanup.
+- `tests/test_verifier_v2_plan_a.py`: Plan-A false-PASS closures (script role
+  flips, page-number over-filtering, missing explicit artifact paths and batch
+  gaps, word-space loss, `²` folding, image position swap, URL retargeting,
+  inventory errors, math-only repair scope, B44 priority and lazy temp dirs).
+- `tests/test_verifier_corpus.py`: corpus anchor/self-tests, strict stream/AST
+  properties, baseline ledger integrity and meta-tests, plus a smoke benchmark
+  run requiring `regression_count == 0` against
+  `tests/verifier_corpus_baseline.json` (compile portions skip without TeX engines).
 
-## DSH plugin
+Run the corpus benchmark directly (full 79 cases by default; `--smoke` runs 23):
 
-The repository also ships a thin DeepSeek Harness Host bundle in
-[`dsh-plugin/`](dsh-plugin/README.md). It wraps the same CLI as DSH tools
-(`latexpdfrebuild_inspect`, `latexpdfrebuild_convert`, `latexpdfrebuild_verify`) and does no
-conversion itself. Install it from **Plugins → Add plugin** with the
-`dsh-plugin` directory (or via `plugin_manager` `install_bundle`). It is
-optional: the Python package works by itself.
+```powershell
+python -m latexpdfrebuild verify-corpus `
+  --baseline tests\verifier_corpus_baseline.json `
+  --json-out out\corpus.json --html out\corpus.html --md out\corpus.md
+```
 
-### So DSH reaches for it automatically
+With `--baseline`, the exit code is non-zero on harness errors or any new
+regression against the ledger. Methodology and baseline rules are documented in
+[docs/TESTING.md](docs/TESTING.md).
 
-This repository also contains a global-skill definition in
-[`skill/SKILL.md`](skill/SKILL.md). It is installed for the current user as a
-**directory junction** at `~/.dsh/skills/latexpdfrebuild` → this repository's
-`skill/` directory; DSH's skill catalog lists it as `latexpdfrebuild`. An agent
-seeing a matching single-column LaTeX PDF request can load the skill and call
-`python -m latexpdfrebuild inspect` / `convert` / `verify` directly — no
-DSH-specific progress or server is needed.
+## Roadmap
 
-Because it is a junction, editing `skill/SKILL.md` in the repository updates
-the installed skill with no copy step.
+1. **Verifier v2 batch 2 (de-specialization & generality)**:
+   - font style classification from PDF FontDescriptor flags / OS/2 weights +
+     stroke FakeBold (fix SimHei, bold-italic abbreviations);
+   - character-granularity ligatures, hyphenation tolerance and large-operator
+     ordering; two-column column-cut reading order;
+   - math AST fixes (array column specs, nested grids, `\(...\)` & verbatim
+     handling, `\text` spaces, delimiter normalization), sequence alignment for
+     formulas and position-sensitive similarity;
+   - Markdown inline-code / currency `$` parsing, comment backslash parity,
+     KaTeX blacklist demoted to warning with optional real KaTeX rendering;
+   - isolated compilation copying external assets / `TEXINPUTS` and smarter
+     engine inference (`lualatex`, magic comments) with bounded total timeout.
+2. **Verifier v2 capability extensions**: PDF-only formula structure and
+   rendering-equivalence checks (reducing reliance on `--ref-tex`), stable block
+   locators mapping PDF bbox ↔ `.tex`/`.md` lines with incremental local retest,
+   caption↔figure association, cross-reference/bookmark and table-cell structure
+   checks, and CI-friendly SARIF/JUnit outputs.
+3. **Semantic structure inversion in the converter** (after Verifier v2
+   stabilizes, with per-node conservative fallback): replace layout-box output
+   with structural LaTeX (sections, theorem/list environments, native math and
+   tables) and verify each candidate block with Verifier v2.
 
-To install it for another DSH profile/user, either create a junction from
-`<DSH home>/skills/latexpdfrebuild` to this repository's `skill/` directory or copy
-`skill/SKILL.md` there.
+## Optional DSH integration and agent skill
 
-### Updating after a new version
+The Python package works entirely on its own and does not depend on DSH. For
+DeepSeek Harness users, the repository also provides two optional integration
+layers.
 
-Run the helper from the checkout:
+### Host plugin bundle (`dsh-plugin/`)
+
+[`dsh-plugin/`](dsh-plugin/README.md) is a thin Host-only bundle wrapping the
+legacy Python CLI commands as DSH tools:
+
+- `latexpdfrebuild_inspect` — metadata and TeX-producer scope check;
+- `latexpdfrebuild_convert` — convert a PDF or directory;
+- `latexpdfrebuild_verify` — legacy glyph/position roundtrip comparison.
+
+The bundle currently exposes these three legacy commands (Verifier v2 commands
+such as `verify-doc` are available directly through the Python CLI or from an
+agent skill). Install it from **Plugins → Add plugin** with the `dsh-plugin/`
+directory, or via `plugin_manager` `install_bundle`. The plugin row accepts an
+optional `python` config value (path to the interpreter that can import
+`latexpdfrebuild`).
+
+### Agent skill (`skill/SKILL.md`)
+
+[`skill/SKILL.md`](skill/SKILL.md) teaches an agent how to run `inspect`,
+`convert` **and the Verifier v2 CLI (`verify-doc` / `verify-batch`)** via
+`python -X utf8 -m latexpdfrebuild`, with explicit scope and bin-verdict rules.
+
+`update.ps1` installs/updates it for the current Windows user as a directory
+junction `~/.dsh/skills/latexpdfrebuild` → this repository's `skill/` directory.
+To install for another profile or machine, create the same junction to your
+`<DSH home>/skills/latexpdfrebuild` (or copy `skill/SKILL.md`).
+
+### Updating a local checkout (`update.ps1`)
 
 ```powershell
 .\update.ps1
@@ -416,16 +442,38 @@ Run the helper from the checkout:
 It performs, in order:
 
 1. `git pull --ff-only` (skip with `-NoPull`);
-2. `python -m pip install -e . --no-deps --quiet` (skip with `-NoInstall`;
-   re-run the editable install when dependencies or package metadata change);
-3. checks `python -m latexpdfrebuild --version`, and ensures
-   `~/.dsh/skills/latexpdfrebuild` is a junction to this repository's `skill/`
-   directory (migrating an old plain copy to `~/.dsh/skill-backups/` first).
+2. `python -m pip install -e . --no-deps --quiet` (skip with `-NoInstall`);
+3. checks `python -m latexpdfrebuild --version` and ensures
+   `~/.dsh/skills/latexpdfrebuild` points to this repository's `skill/`
+   (backing up an older plain copy to `~/.dsh/skill-backups/` first).
 
-The DSH Host plugin is linked from the plugin directory on local install, so
-after `git pull` ask DSH to recompose its profile (for example call
+After pulling plugin changes, recompose the DSH profile (e.g. call
 `plugin_manager` `set_plugin` for the `latexpdfrebuild` row with `enabled:true`)
-or restart DSH. A plain DSH restart also reloads the current files.
+or restart DSH.
+
+## Scope and limits
+
+- **Born-digital TeX PDFs only.** Inputs are checked by producer/creator
+  metadata (`pdfTeX`, `xetex`/`xdvipdfmx`, `luatex`, `dvipdfmx`, etc.). Scans and
+  arbitrary PDFs are out of scope; PDFs with falsified metadata may still fail
+  downstream glyph coverage checks.
+- **Converter vs verifier scope differ**: the converter's layout reconstruction
+  supports a narrower set of document classes than what Verifier v2 can compare
+  as rebuilt PDFs. Conversely, Verifier v2 does not turn arbitrary non-TeX PDFs
+  into ground truth and is not an OCR checker.
+- **No redistribution of private/validation corpora**: `testdata/` is gitignored;
+  the corpus benchmark builds self-authored templates in its compile cache.
+
+## Documentation map
+
+| Document | Contents |
+|---|---|
+| [docs/VERIFIER.md](docs/VERIFIER.md) | Verifier v2 architecture, dimensions, compilation, corpus metrics and Plan-A/P0 history |
+| [docs/BINNING.md](docs/BINNING.md) | Hard bin H1–H5, soft bin priority table, safety overrides, profiles and retest rules |
+| [docs/TESTING.md](docs/TESTING.md) | Multi-layer test strategy, fuzz/metamorphic methods and baseline ledger rules |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Converter pipeline and module structure |
+| [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) | Legacy acceptance procedures and numbers |
+| [docs/STATUS.md](docs/STATUS.md) | Historical status notes |
 
 ## License and credits
 
@@ -441,8 +489,11 @@ use the Work (including derived datasets, benchmarks, and model weights).
 
 Practical notes for contributors and users:
 
+- **GitHub shows `Other` for this license**: GitHub's automatic detector only
+  recognizes listed OSI licenses, so non-OSI `MITNC-1.0` appears as `Other`.
+  It is not unlicensed and not closed-source; read `LICENSE`.
 - MITNC-1.0 is **source-available, not OSI-approved open source** (it
-  discriminates against a specific party, contrary to OSD). Check your
+  discriminates against a specific party, contrary to the OSD). Check your
   organization's license policy before using it in a corporate project.
 - Independent developers may use the Work with their own chosen tools and
   services for their own non-Anthropic purposes (Section 2(c)). However, the
@@ -451,8 +502,8 @@ Practical notes for contributors and users:
   as Anthropic processing them conflicts with the Section 2(b) exclusion.
 - This repository previously used MIT. Existing commits and releases published
   under MIT remain under MIT (MIT rights already granted are irrevocable);
-  MITNC-1.0 applies to subsequent versions from the license-change commit
-  onward. All commits are by the sole copyright holder.
+  MITNC-1.0 applies to subsequent versions from commit `836535c` onward. All
+  commits are by the sole copyright holder.
 - External dependencies keep their own licenses: glyph/rule extraction and
   the math tree/LaTeX serializer come from
   [pdfmath](https://github.com/adamdeprince/pdfmath) 0.1.0 (MIT) — a dependency,

@@ -22,7 +22,13 @@ python -m pip install -e .
 Then add the `dsh-plugin` directory from **Plugins → Add plugin** (Add local
 directory), or use the DSH `plugin_manager` tool with
 `action: install_bundle` and this directory as `target`. It appears as
-“LaTeX-PDF decompiler (latexpdfrebuild)” in the plugin list.
+“LaTeXPDFrebuild — LaTeX PDF Rebuilder & Verifier” in the plugin list.
+
+> The three DSH tools above wrap the legacy converter and page-exact `verify`
+> command. For the reflow-tolerant, ATE-binned **Verifier v2**, run
+> `python -m latexpdfrebuild verify-doc` / `verify-batch` directly (or via the
+> agent skill in `../skill/SKILL.md`), which call the Python package without
+> needing a separate DSH tool wrapper.
 
 The plugin row accepts one optional config value:
 

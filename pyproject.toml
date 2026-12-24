@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "latexpdfrebuild"
 version = "0.2.35"
-description = "Rebuild LaTeX from TeX-generated PDF display lists (math-heavy documents)."
+description = "Deterministic LaTeX/Markdown rebuilder and ATE-style verifier for born-digital TeX PDFs (no OCR)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
-keywords = ["latex", "pdf", "decompiler", "roundtrip", "tex"]
+keywords = ["latex", "pdf", "tex", "markdown", "verification", "pdf-to-latex", "pdf-to-markdown", "roundtrip"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Text Processing :: Markup :: LaTeX",

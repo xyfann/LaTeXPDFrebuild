@@ -3,7 +3,7 @@
   "version": "0.2.35",
   "private": true,
   "type": "module",
-  "description": "DSH tools for the LaTeXPDFrebuild (latexpdfrebuild) converter (LaTeX-generated PDFs only)",
+  "description": "DSH tools wrapping latexpdfrebuild inspect/convert and legacy roundtrip verify for TeX-born PDFs (Python package also ships standalone Verifier v2 CLI)",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

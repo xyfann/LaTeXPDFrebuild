@@ -1,7 +1,8 @@
-# LaTeXPDFrebuild — LaTeX-generated PDF → LaTeX
+# LaTeXPDFrebuild — LaTeX PDF Rebuilder & Verifier
 
 `latexpdfrebuild` deterministically reverses a **LaTeX-generated born-digital PDF**
-into readable LaTeX / Markdown and proves the result by recompiling it.
+into LaTeX / Markdown and checks it by recompiling (legacy roundtrip tools below),
+and also ships the independent, reflow-tolerant **Verifier v2**.
 
 **Scope:** only PDFs whose producer is a TeX engine (`pdfTeX`, `XeTeX`,
 `LuaTeX`, `dvipdfmx`). Scans, Word exports, browser prints and other arbitrary
@@ -16,7 +17,11 @@ PDFs are not supported; `latexpdfrebuild_inspect` rejects them.
 | `latexpdfrebuild_verify` | compare an original and rebuilt PDF glyph-by-glyph, page-by-page |
 
 All three shell out to the standalone Python package (`latexpdfrebuild`). Nothing
-here is a vision/OCR or LLM step.
+here is a vision/OCR or LLM step. They wrap the legacy converter and page-exact
+`verify` command; **Verifier v2** (`verify-doc` / `verify-batch`, ATE hard bins
+H1–H5 and soft bins Bxx with reflow-tolerant content, script-role, style-class and
+object checks) is exposed by the Python CLI and `skill/SKILL.md`, not yet as a
+separate DSH tool row in this bundle.
 
 ## Requirements
 
